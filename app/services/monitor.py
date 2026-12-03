@@ -676,6 +676,7 @@ async def run_monitor_task(
         "skipped_ad_files": 0,
         "skipped_dirs": 0,
         "failed_dirs": 0,
+        "incomplete_dirs": 0,
         "deleted_files": 0,
         "deleted_dirs": 0,
         "success_dirs": 0,
@@ -911,16 +912,26 @@ async def run_monitor_task(
             update_monitor_summary("扫描目录", remote_dir)
             await write_monitor_log(f"读取目录: {remote_dir}", "info")
 
+            dir_entries_complete = True
             try:
                 # Always reload each visited directory so moved/new files inside
                 # existing folders are visible during recursive scans.
                 modified, items = await list_remote_dir(cfg, remote_dir, True, task)
+                dir_entries_complete = bool(getattr(items, "entries_complete", True))
                 stats["success_dirs"] += 1
+                if not dir_entries_complete:
+                    stats["incomplete_dirs"] += 1
+                    failed_dir_rels.add(dir_rel)
+                    _mark_monitor_dir_dirty(cursor, task_name, dir_rel)
+                    await write_monitor_log(
+                        f"目录分页返回不完整（entries_complete=False），已标记补扫并禁用本轮过期清理: {remote_dir}",
+                        "warn",
+                    )
                 record_process_event(
                     "read_dir",
-                    "completed",
+                    "completed" if dir_entries_complete else "partial",
                     os.path.basename(remote_dir.rstrip("/")) or remote_dir,
-                    {"path": remote_dir},
+                    {"path": remote_dir, "entries_complete": dir_entries_complete},
                 )
             except Exception as exc:
                 stats["failed_dirs"] += 1
@@ -1086,32 +1097,33 @@ async def run_monitor_task(
                     (item_local_rel, remote_rel, modified_at, size),
                 )
 
-            tracked_child_rels = set(_list_dirty_direct_children(cursor, task_name, dir_rel))
-            if is_task_root:
-                tracked_child_rels.update(_list_tracked_first_level_dirs(cursor, task_name))
-            for child_dir_rel in sorted(tracked_child_rels):
-                child_remote_path = _remote_dir_from_rel(task_scan_path, child_dir_rel)
-                if fallback_guard_expected_path:
-                    in_target_tree = is_subpath(child_remote_path, fallback_guard_expected_path)
-                    is_target_ancestor = is_subpath(fallback_guard_expected_path, child_remote_path)
-                    if not in_target_tree and not is_target_ancestor:
+            if dir_entries_complete:
+                tracked_child_rels = set(_list_dirty_direct_children(cursor, task_name, dir_rel))
+                if is_task_root:
+                    tracked_child_rels.update(_list_tracked_first_level_dirs(cursor, task_name))
+                for child_dir_rel in sorted(tracked_child_rels):
+                    child_remote_path = _remote_dir_from_rel(task_scan_path, child_dir_rel)
+                    if fallback_guard_expected_path:
+                        in_target_tree = is_subpath(child_remote_path, fallback_guard_expected_path)
+                        is_target_ancestor = is_subpath(fallback_guard_expected_path, child_remote_path)
+                        if not in_target_tree and not is_target_ancestor:
+                            continue
+                    if child_dir_rel in present_child_dir_rels:
+                        _reset_monitor_dir_missing_confirmations(cursor, task_name, child_dir_rel)
                         continue
-                if child_dir_rel in present_child_dir_rels:
-                    _reset_monitor_dir_missing_confirmations(cursor, task_name, child_dir_rel)
-                    continue
 
-                missing_count = _bump_missing_monitor_dir(cursor, task_name, child_dir_rel)
-                if missing_count >= MONITOR_DIR_MISSING_RELEASE_CONFIRMATIONS:
-                    _delete_monitor_dir_subtree(cursor, task_name, child_dir_rel)
-                    await write_monitor_log(
-                        f"待补扫目录已连续 {MONITOR_DIR_MISSING_RELEASE_CONFIRMATIONS} 次确认不存在，已释放记录: {_remote_dir_from_rel(task_scan_path, child_dir_rel)}",
-                        "info",
-                    )
-                else:
-                    await write_monitor_log(
-                        f"待补扫目录本轮未出现，保留补扫记录 ({missing_count}/{MONITOR_DIR_MISSING_RELEASE_CONFIRMATIONS}): {_remote_dir_from_rel(task_scan_path, child_dir_rel)}",
-                        "warn",
-                    )
+                    missing_count = _bump_missing_monitor_dir(cursor, task_name, child_dir_rel)
+                    if missing_count >= MONITOR_DIR_MISSING_RELEASE_CONFIRMATIONS:
+                        _delete_monitor_dir_subtree(cursor, task_name, child_dir_rel)
+                        await write_monitor_log(
+                            f"待补扫目录已连续 {MONITOR_DIR_MISSING_RELEASE_CONFIRMATIONS} 次确认不存在，已释放记录: {_remote_dir_from_rel(task_scan_path, child_dir_rel)}",
+                            "info",
+                        )
+                    else:
+                        await write_monitor_log(
+                            f"待补扫目录本轮未出现，保留补扫记录 ({missing_count}/{MONITOR_DIR_MISSING_RELEASE_CONFIRMATIONS}): {_remote_dir_from_rel(task_scan_path, child_dir_rel)}",
+                            "warn",
+                        )
 
             if (
                 fallback_guard_expected_path
@@ -1123,24 +1135,25 @@ async def run_monitor_task(
                     "warn",
                 )
 
-            is_first_level_dir = bool(dir_rel) and "/" not in dir_rel
-            if is_first_level_dir:
-                _record_monitor_dir_scan_progress(
-                    cursor,
-                    task_name,
-                    dir_rel,
-                    modified,
-                )
-                pending_first_level_success[dir_rel] = (modified, first_level_entry_modified)
-            else:
-                _mark_monitor_dir_success(
-                    cursor,
-                    task_name,
-                    dir_rel,
-                    modified,
-                    entry_modified=first_level_entry_modified,
-                )
-            visited_dir_rels.add(dir_rel)
+            if dir_entries_complete:
+                is_first_level_dir = bool(dir_rel) and "/" not in dir_rel
+                if is_first_level_dir:
+                    _record_monitor_dir_scan_progress(
+                        cursor,
+                        task_name,
+                        dir_rel,
+                        modified,
+                    )
+                    pending_first_level_success[dir_rel] = (modified, first_level_entry_modified)
+                else:
+                    _mark_monitor_dir_success(
+                        cursor,
+                        task_name,
+                        dir_rel,
+                        modified,
+                        entry_modified=first_level_entry_modified,
+                    )
+                visited_dir_rels.add(dir_rel)
             active_dir_rel = ""
             active_dir_active = False
             if task["list_delay_ms"] > 0:
@@ -1155,7 +1168,8 @@ async def run_monitor_task(
             raise RuntimeError("未成功读取任何目录，已停止并跳过过期 STRM 清理（避免误删）")
 
         cleanup_enabled = bool(task.get("sync_clean", not task.get("incremental", False)))
-        if cleanup_enabled and stats["failed_dirs"] == 0:
+        scan_complete_for_cleanup = stats["failed_dirs"] == 0 and stats["incomplete_dirs"] == 0
+        if cleanup_enabled and scan_complete_for_cleanup:
             if task_root in scan_scope_rels:
                 cursor.execute(
                     """
@@ -1176,8 +1190,43 @@ async def run_monitor_task(
                     [task_name, *scope_params],
                 )
             stale_files = [row[0] for row in cursor.fetchall()]
-            for local_rel_path in stale_files:
+            # P1-06：常规目录监控批量删除同样接入防误删熔断阈值保护（大批量异常删除先挂起待人工确认）
+            pro_suite_cfg = cfg.get("pro_suite") if isinstance(cfg.get("pro_suite"), dict) else {}
+            monitor_guard_tripped = False
+            if pro_suite_cfg.get("sync_guard_enabled", True) and stale_files:
+                try:
+                    from .. import db as _db_mod
+                    from .sync_guard import get_global_sync_guard
+
+                    m_guard = get_global_sync_guard(os.path.join(os.path.dirname(os.path.abspath(_db_mod.DB_PATH)), "sync_remove_guard.json"))
+                    g_ratio = float(pro_suite_cfg.get("sync_guard_max_ratio") or 0.01)
+                    g_min = max(1, int(pro_suite_cfg.get("sync_guard_min_count") or 20))
+                    g_res = m_guard.evaluate_deletion_batch(
+                        f"monitor:{task_name}",
+                        total_alive_count=max(len(previous_file_keys), len(stale_files)),
+                        candidate_deletes=[{"id": p, "path": p} for p in stale_files],
+                        max_ratio=g_ratio,
+                        min_trigger_count=g_min,
+                    )
+                    if not g_res.get("allowed", True):
+                        monitor_guard_tripped = True
+                        scan_complete_for_cleanup = False
+                        await write_monitor_log(
+                            f"触发监控防误删熔断保护（待删 {len(stale_files)} 条，事件 {g_res.get('event_id')}），已暂停删除并保留索引待人工审核",
+                            "warn",
+                        )
+                except Exception:
+                    pass
+            for local_rel_path in ([] if monitor_guard_tripped else stale_files):
                 check_monitor_cancelled()
+                # P1-09：删除物理 STRM 前核对全局跨任务引用，避免误删另一任务共享输出路径的有效媒体
+                shared_ref = cursor.execute(
+                    "SELECT 1 FROM monitor_files WHERE task_name <> ? AND local_rel_path = ? LIMIT 1",
+                    (task_name, local_rel_path),
+                ).fetchone()
+                if shared_ref:
+                    await write_monitor_log(f"保留被其他监控任务引用的共享 STRM: {local_rel_path}", "info")
+                    continue
                 target_file = managed_strm_file_path(local_rel_path)
                 if delete_managed_strm_file(local_rel_path):
                     stats["deleted_files"] += 1
@@ -1202,7 +1251,7 @@ async def run_monitor_task(
         def replace_monitor_file_index() -> None:
             cursor.execute("BEGIN IMMEDIATE")
             try:
-                if cleanup_enabled and stats["failed_dirs"] == 0:
+                if cleanup_enabled and scan_complete_for_cleanup:
                     if task_root in scan_scope_rels:
                         cursor.execute("DELETE FROM monitor_files WHERE task_name = ?", (task_name,))
                     else:
@@ -1243,8 +1292,10 @@ async def run_monitor_task(
                 conn.rollback()
                 raise
 
-        if not (cleanup_enabled and stats["failed_dirs"] == 0):
-            if cleanup_enabled and stats["failed_dirs"] > 0:
+        if not (cleanup_enabled and scan_complete_for_cleanup):
+            if cleanup_enabled and stats["incomplete_dirs"] > 0:
+                await write_monitor_log("检测到目录列表分页截断，已自动跳过过期 STRM 清理并保留已有索引以防误删", "warn")
+            elif cleanup_enabled and stats["failed_dirs"] > 0:
                 await write_monitor_log("检测到目录读取失败，已自动跳过过期 STRM 清理以防误删", "warn")
 
         retry_sqlite_locked(replace_monitor_file_index)

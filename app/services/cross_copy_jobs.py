@@ -965,10 +965,39 @@ async def run_cross_copy_job(job_id: int) -> None:
             and result_status in ("rapid", "uploaded")
             and delete_source_after
         ):
-            try:
-                _delete_source_file(source_provider, source_cookie, str(job.get("source_file_id", "") or ""))
-            except Exception as exc:
-                logger.info("cross-copy source cleanup failed (job=%s): %s", job_id, exc)
+            src_fid = str(job.get("source_file_id", "") or "")
+            source_version_ok = True
+            # P2-04：删源前若源网盘支持哈希/大小探测，核验源对象未被同 ID 替换为不同内容
+            copied_sha1 = str(getattr(result, "sha1", "") or "").strip().upper()
+            copied_size = int(getattr(result, "size", 0) or 0)
+            hash_getter = getattr(source_provider, "get_file_hash", None)
+            if callable(hash_getter) and src_fid and (copied_sha1 or copied_size > 0):
+                try:
+                    live_meta = hash_getter(source_cookie, src_fid)
+                    if isinstance(live_meta, dict) and live_meta:
+                        live_sha1 = str(live_meta.get("sha1", "") or "").strip().upper()
+                        live_size = int(live_meta.get("size", 0) or 0)
+                        if copied_sha1 and live_sha1 and live_sha1 != copied_sha1:
+                            source_version_ok = False
+                            logger.warning(
+                                "cross-copy 删源前复核发现源文件 SHA1 已变更，已取消删源 (job=%s, fid=%s)",
+                                job_id,
+                                src_fid,
+                            )
+                        elif copied_size > 0 and live_size > 0 and live_size != copied_size:
+                            source_version_ok = False
+                            logger.warning(
+                                "cross-copy 删源前复核发现源文件大小已变更，已取消删源 (job=%s, fid=%s)",
+                                job_id,
+                                src_fid,
+                            )
+                except Exception:
+                    pass
+            if source_version_ok:
+                try:
+                    _delete_source_file(source_provider, source_cookie, src_fid)
+                except Exception as exc:
+                    logger.info("cross-copy source cleanup failed (job=%s): %s", job_id, exc)
 
         final_status = STATUS_COMPLETED
         if result_status == "skipped":
@@ -1130,8 +1159,12 @@ def _finish_folder_job(job_id: int, job: Dict[str, Any], cfg: Dict[str, Any], re
         fields["file_size"] = total_bytes
     update_cross_copy_job(job_id, **fields)
 
-    if result_status == "failed":
-        _fail_job(job_id, message or "整个文件夹都没复制成功")
+    if result_status in ("failed", "partial"):
+        # P2-04：部分失败或清单截断绝不能记为 completed（否则去重会阻止后续重试补齐）
+        _fail_job(
+            job_id,
+            message or ("部分文件复制失败，需重试补齐" if result_status == "partial" else "整个文件夹都没复制成功"),
+        )
         return
 
     finalize_fields: Dict[str, Any] = {}

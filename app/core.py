@@ -311,9 +311,41 @@ def is_password_hashed(stored: str) -> bool:
     return bool(stored) and stored.startswith("$pbkdf2$")
 
 
+def is_default_or_bootstrap_password(cfg: Dict[str, Any]) -> bool:
+    stored = str((cfg or {}).get("password", "") or "")
+    if bool((cfg or {}).get("must_change_password", False)):
+        return True
+    return bool(stored and verify_password("admin123", stored))
+
+
+_BOOTSTRAP_ALLOWED_PATHS = frozenset({
+    "/version",
+    "/api/auth/change-password",
+})
+
+
+def is_valid_admin_session(request: Request, cfg: Optional[Dict[str, Any]] = None) -> bool:
+    """统一核验管理会话是否已登录且 auth_ver 与当前账号安全版本一致（P2-02 防止已吊销会话绕过）。"""
+    if not request.session.get("logged_in"):
+        return False
+    cur_cfg = cfg if isinstance(cfg, dict) else get_config()
+    expected_ver = int(cur_cfg.get("auth_session_version", 1) or 1)
+    sess_ver = int(request.session.get("auth_ver", 1) or 1)
+    return sess_ver == expected_ver
+
+
 async def require_auth(request: Request) -> None:
     if not request.session.get("logged_in"):
         raise HTTPException(status_code=401, detail="未登录")
+    cfg = get_config()
+    if not is_valid_admin_session(request, cfg):
+        request.session.clear()
+        raise HTTPException(status_code=401, detail="登录状态已过期，请重新登录")
+    if is_default_or_bootstrap_password(cfg) and request.url.path not in _BOOTSTRAP_ALLOWED_PATHS:
+        raise HTTPException(
+            status_code=403,
+            detail="首次部署或仍使用默认初始密码，请先完成密码修改后再访问业务接口",
+        )
 
 
 app.add_middleware(
@@ -1010,10 +1042,43 @@ def order_config_for_save(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return ordered
 
 
+def _resolve_initial_admin_password() -> Tuple[str, bool]:
+    """首次部署凭据生成：优先读取显式环境变量注入；未注入时生成实例级随机一次性初始密码落盘（严禁共享固定 admin123）。"""
+    env_pw = str(os.environ.get("INIT_ADMIN_PASSWORD", "") or "").strip()
+    if env_pw and env_pw != "admin123" and len(env_pw) >= 8:
+        return hash_password(env_pw), False
+
+    boot_file = os.path.join(os.path.dirname(DB_PATH), "initial_admin_password.txt")
+    try:
+        if os.path.isfile(boot_file):
+            with open(boot_file, "r", encoding="utf-8") as bf:
+                existing_boot = bf.read().strip()
+            if len(existing_boot) >= 12:
+                return hash_password(existing_boot), True
+        generated = secrets.token_urlsafe(14)
+        os.makedirs(os.path.dirname(boot_file), exist_ok=True)
+        with open(boot_file, "w", encoding="utf-8") as bf:
+            bf.write(generated + "\n")
+        try:
+            os.chmod(boot_file, 0o600)
+        except OSError:
+            pass
+        return hash_password(generated), True
+    except Exception:
+        return hash_password(secrets.token_urlsafe(14)), True
+
+
 def default_config() -> Dict[str, Any]:
+    init_user = str(os.environ.get("INIT_ADMIN_USERNAME", "admin") or "admin").strip() or "admin"
+    init_pw_hash, must_change = _resolve_initial_admin_password()
     return {
-        "username": "admin",
-        "password": "admin123",
+        "username": init_user,
+        "password": init_pw_hash,
+        "must_change_password": must_change,
+        "auth_session_version": 1,
+        "strm_play_secret": secrets.token_hex(24),
+        "allow_unsigned_legacy_strm": False,
+        "allow_client_strm_mode_override": False,
         "webhook_secret": "",
         "servarr_api_key": "",
         "servarr_default_savepath": "",
@@ -1467,6 +1532,34 @@ def apply_task_type_constraints(
         if normalize_task_type(task.get("task_type")) != MONITOR_TASK_TYPE_INBOX:
             task["distribute_targets"] = {}
     return posted_tasks
+
+
+def find_monitor_output_conflicts(tasks: List[Dict[str, Any]]) -> List[str]:
+    """检测同一批启用中的监控任务是否存在 STRM 本地输出目录重名/重叠冲突 (P1-09)。"""
+    seen_roots: Dict[str, str] = {}
+    conflicts: List[str] = []
+    for raw in tasks or []:
+        if not isinstance(raw, dict):
+            continue
+        if raw.get("enabled") is False:
+            continue
+        if normalize_task_type(raw.get("task_type")) == MONITOR_TASK_TYPE_INBOX:
+            continue
+        name = str(raw.get("name", "") or "").strip()
+        if not name:
+            continue
+        root = normalize_relative_path(resolve_task_root(raw)).lower()
+        if not root:
+            continue
+        for prev_root, prev_name in seen_roots.items():
+            if prev_name == name:
+                continue
+            if root == prev_root or root.startswith(prev_root + "/") or prev_root.startswith(root + "/"):
+                conflicts.append(
+                    f"监控任务输出目录冲突：「{prev_name}」与「{name}」均映射至冲突本地路径「{resolve_task_root(raw)}」，请修改目标路径避免互相误删 STRM"
+                )
+        seen_roots[root] = name
+    return conflicts
 
 
 def finalize_monitor_tasks_for_save(
@@ -8043,14 +8136,36 @@ def parse_int(value: Any, default: int = 0) -> int:
 
 
 
+def sign_strm_play_query(secret: str, normalized_remote_path: str, pick_code: str = "") -> str:
+    key = str(secret or "").strip().encode("utf-8")
+    if not key:
+        return ""
+    msg = f"strm_play_v1:{normalized_remote_path}:{str(pick_code or '').strip().lower()}".encode("utf-8")
+    return hmac.new(key, msg, hashlib.sha256).hexdigest()[:32]
+
+
 def build_strm_play_url(cfg: Dict[str, Any], remote_path: str, pick_code: str = "") -> str:
     normalized_remote_path = normalize_remote_path(remote_path)
     query_payload: Dict[str, str] = {"path": normalized_remote_path}
+    play_secret = str((cfg or {}).get("strm_play_secret", "") or "").strip()
+    if play_secret:
+        query_payload["sig"] = sign_strm_play_query(play_secret, normalized_remote_path, "")
     query = urllib.parse.urlencode(query_payload)
     proxy_base_url = str(cfg.get("strm_proxy_base_url", "")).strip().rstrip("/")
     if proxy_base_url:
         return f"{proxy_base_url}/strm/proxy?{query}"
     return f"/strm/proxy?{query}"
+
+
+class RemoteDirItems(list):
+    """带 115 分页完整性标志的目录条目列表，完全兼容普通 list 与既有 2-tuple 解包 (P1-09)。"""
+
+    def __init__(self, iterable=(), *, entries_complete: bool = True) -> None:
+        super().__init__(iterable)
+        self.entries_complete = bool(entries_complete)
+
+
+_ORIG_LIST_115_ENTRIES = list_115_entries
 
 
 async def list_remote_dir(
@@ -8070,13 +8185,17 @@ async def list_remote_dir(
     last_error = None
     for attempt in range(1, retries + 1):
         try:
-            def load_entries() -> List[Dict[str, Any]]:
+            def load_entries() -> Tuple[List[Dict[str, Any]], bool]:
                 cid = normalized_folder_cid or (
                     resolve_115_folder_id_by_path(cookie, normalized_rel) if normalized_rel else "0"
                 )
-                return list_115_entries(cookie, cid, bool(refresh))
+                if list_115_entries is _ORIG_LIST_115_ENTRIES:
+                    payload = list_115_entries_payload(cookie, cid, force_refresh=bool(refresh))
+                    return list(payload.get("entries", []) or []), bool(payload.get("entries_complete", True))
+                raw_entries = list_115_entries(cookie, cid, bool(refresh))
+                return list(raw_entries or []), bool(getattr(raw_entries, "entries_complete", True))
 
-            entries = await asyncio.to_thread(load_entries)
+            entries, entries_complete = await asyncio.to_thread(load_entries)
             items: List[Dict[str, Any]] = []
             modified = ""
             for entry in entries:
@@ -8100,7 +8219,7 @@ async def list_remote_dir(
                         "pick_code": str(entry.get("pick_code", "")).strip(),
                     }
                 )
-            return modified, items
+            return modified, RemoteDirItems(items, entries_complete=entries_complete)
         except Exception as exc:
             last_error = exc
             if attempt >= retries:

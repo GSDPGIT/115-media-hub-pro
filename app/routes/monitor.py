@@ -479,7 +479,11 @@ async def save_monitor_tasks(request: Request) -> Dict[str, Any]:
         names.add(task["name"])
         normalized.append(task)
     # 类型不可改 + 漏传接收夹时沿用当前配置（与 /save_settings 共用同一套收口）。
-    cfg["monitor_tasks"] = finalize_monitor_tasks_for_save(cfg.get("monitor_tasks", []) or [], normalized)
+    finalized_tasks = finalize_monitor_tasks_for_save(cfg.get("monitor_tasks", []) or [], normalized)
+    output_conflicts = find_monitor_output_conflicts(finalized_tasks)
+    if output_conflicts:
+        return JSONResponse(status_code=400, content={"ok": False, "msg": output_conflicts[0]})
+    cfg["monitor_tasks"] = finalized_tasks
     save_config(cfg)
     alive = {task["name"] for task in normalized}
     for dead_name in list(monitor_last_run.keys()):

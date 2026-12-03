@@ -102,6 +102,15 @@
                     </span>
                     <span class="shell-nav-btn-label">目录树同步</span>
                 </button>
+                <button type="button" id="tab-pro" data-tab-target="pro" data-module-nav="pro" class="shell-nav-btn" onclick="switchTab('pro')">
+                    <span class="shell-nav-btn-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none">
+                            <path d="M12 3L4.5 9L12 21L19.5 9L12 3Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+                            <path d="M4.5 9H19.5" stroke="currentColor" stroke-width="1.6"/>
+                        </svg>
+                    </span>
+                    <span class="shell-nav-btn-label">旗舰增强</span>
+                </button>
                 <button type="button" id="tab-settings" data-tab-target="settings" data-module-nav="settings" class="shell-nav-btn" onclick="switchTab('settings')">
                     <span class="shell-nav-btn-icon" aria-hidden="true">
                         <svg viewBox="0 0 24 24" fill="none">
@@ -147,6 +156,10 @@
                     <button id="shell-more-toggle" type="button" class="nav-action-btn shell-action-btn shell-more-toggle" onclick="toggleShellMoreMenu()" aria-expanded="false" aria-label="打开更多菜单">更多</button>
                 </div>
                 <div id="shell-more-menu" class="shell-more-menu hidden">
+                    <button type="button" class="shell-more-item" data-tab-target="pro" onclick="switchTab('pro'); closeShellMoreMenu();">
+                        <span>💎 旗舰增强</span>
+                        <span class="shell-more-meta">封面·302·洗版</span>
+                    </button>
                     <button type="button" class="shell-more-item" data-tab-target="about" onclick="switchTab('about')">
                         <span>关于</span>
                         <span class="shell-more-meta">版本与说明</span>
@@ -176,6 +189,7 @@
         {% include "partials/pages/scraper.html" %}
         {% include "partials/pages/recommendation.html" %}
         {% include "partials/pages/subscription.html" %}
+        {% include "partials/pages/pro_suite.html" %}
         {% include "partials/pages/settings.html" %}
         {% include "partials/pages/monitor_about.html" %}
 
@@ -245,6 +259,15 @@
                         </svg>
                     </span>
                     <span class="shell-mobile-btn-label">同步</span>
+                </button>
+                <button type="button" class="shell-mobile-btn" data-tab-target="pro" data-module-nav="pro" onclick="switchTab('pro')">
+                    <span class="shell-mobile-btn-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none">
+                            <path d="M12 3L4.5 9L12 21L19.5 9L12 3Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+                            <path d="M4.5 9H19.5" stroke="currentColor" stroke-width="1.6"/>
+                        </svg>
+                    </span>
+                    <span class="shell-mobile-btn-label">增强</span>
                 </button>
                 <button type="button" class="shell-mobile-btn" data-tab-target="settings" data-module-nav="settings" onclick="switchTab('settings')">
                     <span class="shell-mobile-btn-icon" aria-hidden="true">

@@ -25,6 +25,7 @@
 | 命令行（CLI） | 宿主机命令行客户端，通过面板 API 完成搜索 / 订阅 / 转存 / 监控 / 刮削 / STRM |
 | 企业微信通知 | 订阅成功、监控生成、跨盘复制等事件推送，机器人与应用两种通道，各事件独立开关 |
 | 115 每日签到 | 手动或定时签到，页面顶部展示状态 |
+| 💎 旗舰增强工坊 (Pro Suite · 全网大满贯版) | **全量原生集成**：① **无感 115 频道情报库 & 实时验活**（后台自动抓取 18+ 顶级 TG 公共频道、深度去广告入库、即搜即验 115 死链与体积、一键转存/免转存 STRM）；② **封面大师 5 风格合成 + Kometa 单片豆瓣评分/4K杜比角标贴纸（无损还原） + 6 大智能合集 BoxSet**；③ **STRM 256KB 头极速预提取 & 秒开预热 + AI 大模型双语字幕精翻/毫秒校准 + 全网弹幕双引擎直拉 & 外置播放器唤起 + 片头跳过 (IntroSkip)**；④ **多 Emby 安全 302 反代 + 客户端 UA 白名单/防盗刷并发锁 + 副号复制秒播 + 跨目录权重洗版 + 五盘全向搜源 + 冷片诊断 + STRM 死链自动换源补档 + Tautulli 观影数据大屏** |
 
 **支持的网盘**：`115` / `夸克` / `天翼云盘` / `123云盘` / `阿里云盘`，通过 Cookie 或官方授权驱动；115 支持内置扫码登录、磁力离线与 `.strm` 生成，阿里云盘支持官方 OAuth 扫码，其余网盘以分享 / 链接入库为主。
 
@@ -50,13 +51,14 @@ services:
     container_name: 115-media-hub
     restart: unless-stopped
     ports:
-      - "18080:18080"
+      - "127.0.0.1:18080:18080"  # 推荐仅本地回环绑定，经 Nginx/Caddy HTTPS 反向代理公网暴露
     volumes:
       - ./strm:/app/strm
       - ./config:/app/config
       - ./logs:/app/logs
     environment:
       - TZ=Asia/Shanghai
+      - SESSION_HTTPS_ONLY=0     # 启用 HTTPS 反向代理后请设为 1 强制 Secure Cookie
 ```
 
 ```bash
@@ -72,6 +74,16 @@ cp .env.example .env      # 按需改端口、目录、时区
 docker compose up -d --build
 ```
 
+### 方式 C：生产安全加固模板（只读根文件系统 + 最小权限 + 可选 Caddy 自动 HTTPS）
+
+```bash
+cp .env.example .env      # 设置 MH_DOMAIN、SESSION_HTTPS_ONLY=1 与宿主机卷目录
+# 仅本机回环版（已有反代时）：
+docker compose -f docker-compose.prod.yml up -d --build
+# 连同内置 Caddy 自动 HTTPS 反代一起启动：
+docker compose -f docker-compose.prod.yml --profile tls-proxy up -d --build
+```
+
 **两种方式别混用**：方式 A 的默认目录是 `./strm` `./config` `./logs`；仓库 `compose.yml` 读 `.env`，默认落在 `./data/strm` `./data/config` `./data/logs`。从 A 切到 B（或反过来）前，先把旧目录里的数据搬过去，否则看起来像「配置全丢了」。
 
 | | 方式 A 拉镜像 | 方式 B 本地构建 |
@@ -83,9 +95,9 @@ docker compose up -d --build
 
 ### 首次访问
 
-- 打开 `http://服务器IP:18080`
-- 默认账号 `admin` / 密码 `admin123`
-- **登录后第一件事**：到「参数配置 → 系统与存储 → 账号、签名密钥与油猴脚本」改掉默认密码，顺手生成一个签名密钥（Webhook 要用）
+- 打开 `http://127.0.0.1:18080`（或经 HTTPS 反代后的域名）
+- 默认账号 `admin`；首次部署会自动生成随机高强度引导密码并写入 `config/initial_admin_password.txt`（权限 `0600`）
+- **首次登录强制改密**：使用引导密码（或旧版迁移的 `admin123`）登录时，系统会在登录页强制要求先修改为至少 8 位的新强密码并销毁引导文件，改密完成前所有业务接口均会拒绝访问；建议同时到「旗舰增强工坊」开启 TOTP 双因素认证与独立的 Emby Webhook 密钥
 
 ### 持久化目录
 

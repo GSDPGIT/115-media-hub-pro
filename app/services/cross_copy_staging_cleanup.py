@@ -101,6 +101,10 @@ def staging_entry_age_seconds(entry: Dict[str, Any], now: Optional[float] = None
     return max(0.0, current - stamp)
 
 
+# P1-08：暂停任务可恢复，同样引用中转副本，必须一并保护
+_PROTECTED_STATUSES = frozenset(set(ACTIVE_STATUSES) | {"paused"})
+
+
 def _collect_active_protection() -> Tuple[Set[str], Set[str]]:
     """取活跃任务引用的条目：``(文件 id 集合, 文件夹 id 集合)``。
 
@@ -114,8 +118,8 @@ def _collect_active_protection() -> Tuple[Set[str], Set[str]]:
         with db_connection() as conn:
             cursor = conn.execute(
                 "SELECT source_file_id, source_is_dir FROM cross_copy_jobs "
-                f"WHERE status IN ({','.join(['?'] * len(ACTIVE_STATUSES))})",
-                tuple(sorted(ACTIVE_STATUSES)),
+                f"WHERE status IN ({','.join(['?'] * len(_PROTECTED_STATUSES))})",
+                tuple(sorted(_PROTECTED_STATUSES)),
             )
             for row in cursor.fetchall():
                 entry_id = str(row[0] or "").strip()
@@ -144,9 +148,15 @@ def _collect_staging_tree(
     queue: List[Tuple[str, str, int, bool]] = [(str(task_cid or "").strip(), "", 0, False)]
     scanned_entries = 0
     truncated = False
+    node_by_cid: Dict[str, Dict[str, Any]] = {}
     while queue:
         if len(dirs) >= STAGING_CLEANUP_MAX_DIRS:
             truncated = True
+            # 仍在队列中未读取的子目录：其父目录内容不完整，标记不可读，禁止推断为空
+            for pending_cid, pending_parent, _d, _p in queue:
+                parent_node = node_by_cid.get(pending_parent)
+                if parent_node is not None:
+                    parent_node["unreadable"] = True
             break
         cid, parent_cid, depth, inherited_protected = queue.pop(0)
         if not cid:
@@ -160,6 +170,7 @@ def _collect_staging_tree(
             "unreadable": False,
         }
         dirs.append(node)
+        node_by_cid[cid] = node
         try:
             entries = provider.list_entries(cookie, cid) or []
         except Exception as exc:  # noqa: BLE001 - 读不到就当它有内容，绝不瞎删
@@ -172,6 +183,11 @@ def _collect_staging_tree(
             scanned_entries += 1
             if scanned_entries > STAGING_CLEANUP_MAX_ENTRIES:
                 truncated = True
+                node["unreadable"] = True
+                for _qc, q_parent, _qd, _qp in queue:
+                    q_node = node_by_cid.get(q_parent)
+                    if q_node is not None:
+                        q_node["unreadable"] = True
                 break
             entry_id = _entry_id(entry)
             if not entry_id:
@@ -179,6 +195,10 @@ def _collect_staging_tree(
             if _entry_is_dir(entry):
                 if depth + 1 <= STAGING_CLEANUP_MAX_DEPTH:
                     queue.append((entry_id, cid, depth + 1, protected))
+                else:
+                    # 超过深度上限的子树未被读取：当前目录视为不完整
+                    truncated = True
+                    node["unreadable"] = True
                 continue
             files.append(
                 {
@@ -271,8 +291,21 @@ def _clean_one_task_dir(
     }
     stats["kept_files"] = len(tree["files"]) - len(deleted)
 
+    if tree["truncated"]:
+        # 扫描不完整：禁止任何空目录推断删除，等待下一轮完整快照
+        stats["empty_dir_deletion_skipped"] = "truncated"
+        return stats
+
+    # 删目录前再核对一次活跃 + 暂停任务引用
+    try:
+        _fresh_files, fresh_dirs_for_empty = _collect_active_protection()
+    except Exception:
+        stats["empty_dir_deletion_skipped"] = "protection_unavailable"
+        return stats
+
     # 倒序（深 → 浅）删确认空的子目录；任务目录本身与读不到的一律留着
     alive: Set[str] = set(remaining_parents)
+    confirmed_deleted_ids: Set[str] = set(deleted)
     for node in sorted(tree["dirs"], key=lambda item: item["depth"], reverse=True):
         cid = str(node.get("cid", "") or "")
         if not cid or cid == str(task_cid or ""):
@@ -284,6 +317,23 @@ def _clean_one_task_dir(
             if parent_cid:
                 alive.add(parent_cid)
             continue
+        parent_cid_for_check = str(node.get("parent_cid", "") or "")
+        recheck_failed = cid in fresh_dirs_for_empty
+        if not recheck_failed:
+            try:
+                live_entries = provider.list_entries(cookie, cid) or []
+                remaining_live = [
+                    e for e in (live_entries if isinstance(live_entries, list) else [])
+                    if isinstance(e, dict) and _entry_id(e) not in confirmed_deleted_ids
+                ]
+                recheck_failed = bool(remaining_live)
+            except Exception:  # noqa: BLE001 - 复核失败当作非空
+                recheck_failed = True
+        if recheck_failed:
+            alive.add(cid)
+            if parent_cid_for_check:
+                alive.add(parent_cid_for_check)
+            continue
         try:
             provider.delete_entries(cookie, [cid], str(node.get("parent_cid", "") or task_cid))
         except Exception as exc:  # noqa: BLE001 - 删空目录失败不影响文件清理结果
@@ -293,6 +343,7 @@ def _clean_one_task_dir(
             if parent_cid:
                 alive.add(parent_cid)
             continue
+        confirmed_deleted_ids.add(cid)
         stats["empty_dirs_deleted"] += 1
     return stats
 

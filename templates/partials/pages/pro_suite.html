@@ -1,0 +1,1087 @@
+<section id="page-pro" class="hidden space-y-5 pb-12">
+    <!-- 顶部状态总览卡片与子工作台切换栏 -->
+    <div class="rounded-2xl border border-slate-700/60 bg-slate-900/80 p-5 shadow-lg space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-4">
+            <div>
+                <h2 class="text-xl font-bold text-white flex items-center gap-2">
+                    <span>💎 旗舰增强工坊 · 全网王牌大满贯版</span>
+                </h2>
+                <p class="text-xs text-slate-400 mt-1">
+                    集齐无感 115 频道去广告情报库与实时验活、STRM 256KB 秒开预提取、AI 字幕精翻、全网追剧弹幕、海报大师+单片豆瓣角标、智能合集、多版合并、片头跳过、并发防盗刷、五盘补源死链自愈及观影数据大屏。
+                </p>
+            </div>
+            <button type="button" onclick="window.ProSuiteUI.loadProOverview()" class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition">
+                🔄 刷新全局状态
+            </button>
+        </div>
+
+        <div id="pro-status-cards" class="grid grid-cols-2 md:grid-cols-6 gap-3 text-xs">
+            <div class="rounded-xl bg-slate-800/80 p-3 border border-slate-700/50">
+                <div class="text-slate-400">115 情报库沉淀</div>
+                <div id="pro-stat-intel" class="text-base font-bold text-sky-400 mt-1">0 条 (0 频道)</div>
+            </div>
+            <div class="rounded-xl bg-slate-800/80 p-3 border border-slate-700/50">
+                <div class="text-slate-400">115 主号状态</div>
+                <div id="pro-stat-115" class="text-base font-bold text-emerald-400 mt-1">检测中</div>
+            </div>
+            <div class="rounded-xl bg-slate-800/80 p-3 border border-slate-700/50">
+                <div class="text-slate-400">302 直链缓存</div>
+                <div id="pro-stat-302" class="text-base font-bold text-emerald-300 mt-1">0 / 0</div>
+            </div>
+            <div class="rounded-xl bg-slate-800/80 p-3 border border-slate-700/50">
+                <div class="text-slate-400">并发流控 / 拦截</div>
+                <div id="pro-stat-traffic" class="text-base font-bold text-amber-300 mt-1">0 活跃 / 0 拦</div>
+            </div>
+            <div class="rounded-xl bg-slate-800/80 p-3 border border-slate-700/50">
+                <div class="text-slate-400">防误删熔断待审</div>
+                <div id="pro-stat-guard" class="text-base font-bold text-rose-400 mt-1">0 件</div>
+            </div>
+            <div class="rounded-xl bg-slate-800/80 p-3 border border-slate-700/50">
+                <div class="text-slate-400">登录双因素 2FA</div>
+                <div id="pro-stat-2fa" class="text-base font-bold text-indigo-300 mt-1">未开启</div>
+            </div>
+        </div>
+
+        <!-- 五大功能子工作台导航 -->
+        <div class="flex flex-wrap gap-2 pt-1 border-t border-slate-800 text-xs">
+            <button type="button" data-pro-subtab="intel" onclick="window.ProSuiteUI.switchSubTab('intel')" class="pro-subtab-btn px-4 py-2 rounded-xl bg-sky-600 text-white font-semibold">🔎 115 无感频道情报库 &amp; 实时搜验</button>
+            <button type="button" data-pro-subtab="visual" onclick="window.ProSuiteUI.switchSubTab('visual')" class="pro-subtab-btn px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold">🎨 封面大师 · 豆瓣角标 · 智能合集</button>
+            <button type="button" data-pro-subtab="play" onclick="window.ProSuiteUI.switchSubTab('play')" class="pro-subtab-btn px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold">⚡ 秒开预提取 · AI字幕 · 全网弹幕</button>
+            <button type="button" data-pro-subtab="gateway" onclick="window.ProSuiteUI.switchSubTab('gateway')" class="pro-subtab-btn px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold">🛡️ 302风控网关 · 权重洗版 · 死链自愈</button>
+            <button type="button" data-pro-subtab="analytics" onclick="window.ProSuiteUI.switchSubTab('analytics')" class="pro-subtab-btn px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold">📊 家庭观影与库健康大屏</button>
+        </div>
+    </div>
+
+    <!-- 防误删熔断待审横幅（有拦截事件时全局置顶显示） -->
+    <div id="pro-guard-banner" class="hidden rounded-2xl border border-rose-500/50 bg-rose-950/40 p-5 space-y-3 text-xs">
+        <div class="flex items-center justify-between">
+            <h3 class="text-sm font-bold text-rose-300">🛡️ 目录树防误删熔断拦截队列（超过安全比例自动挂起保护）</h3>
+            <button type="button" onclick="window.ProSuiteUI.loadSyncGuardEvents()" class="px-3 py-1 rounded-lg bg-rose-800/70 hover:bg-rose-700 text-white">刷新列表</button>
+        </div>
+        <div id="pro-guard-list" class="space-y-2"></div>
+    </div>
+
+    <!-- ========================================================== -->
+    <!-- 子工作台 1：无感 115 频道情报库 & 实时搜验引擎 -->
+    <!-- ========================================================== -->
+    <div id="pro-pane-intel" class="pro-subpane space-y-5">
+        <div class="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-6 space-y-4 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <h3 class="text-base font-bold text-white">🔎 全网 115 影视即时搜验中枢（无感订阅 18+ 顶级 TG 频道 · 自动剥离广告 · 实时检测死链）</h3>
+                    <p class="text-slate-400 mt-0.5">您的个人 TG 无需关注任何频道：后台定时增量抓取最新资源并去除引流广告沉淀入库；搜索时同步穿透实时频道并调用 115 <code>share/snap</code> 验活。</p>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <button type="button" onclick="window.ProSuiteUI.harvestIntelNow()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">📡 立即抓取全频道今日新片</button>
+                    <button type="button" onclick="window.ProSuiteUI.toggleChannelDrawer()" class="px-3.5 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white font-semibold">⚙️ 管理无感频道源</button>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-3">
+                <input id="pro-intel-kw" type="text" onkeydown="if(event.key==='Enter') window.ProSuiteUI.searchIntel()" placeholder="想看什么直接搜（如：庆余年、破墓、复仇、Breaking Bad... 留空可浏览今日最新入库）" class="md:col-span-6 rounded-xl bg-slate-800 border border-slate-700 px-4 py-2.5 text-sm text-white outline-none focus:border-sky-500">
+                <select id="pro-intel-res" class="md:col-span-2 rounded-xl bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                    <option value="">全部分辨率</option>
+                    <option value="4K">仅看 4K / 2160P</option>
+                    <option value="2K">仅看 2K / 1440P</option>
+                    <option value="1080P">1080P</option>
+                </select>
+                <input id="pro-intel-save-cid" type="text" placeholder="一键转存目标目录 CID (默认0根目录)" class="md:col-span-2 rounded-xl bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                <button type="button" onclick="window.ProSuiteUI.searchIntel()" class="md:col-span-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold py-2.5">🚀 即时搜 + 验活</button>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-5 text-slate-300">
+                <label class="inline-flex items-center gap-2">
+                    <input id="pro-intel-live" type="checkbox" checked class="rounded border-slate-600">
+                    <span>同步穿透全网 TG 频道与 PanSou 实时补抓</span>
+                </label>
+                <label class="inline-flex items-center gap-2">
+                    <input id="pro-intel-only-valid" type="checkbox" class="rounded border-slate-600">
+                    <span>仅展示已通过 115 实时验活（<code>✅ 存活</code>）的资源</span>
+                </label>
+                <button type="button" onclick="window.ProSuiteUI.batchVerifyRendered()" class="px-3 py-1 rounded-lg bg-indigo-600/80 hover:bg-indigo-500 text-white">🔍 批量验活当前列表前 20 条</button>
+            </div>
+
+            <!-- 无感频道源管理折叠抽屉 -->
+            <div id="pro-intel-channels-drawer" class="hidden rounded-xl border border-slate-700 bg-slate-950/70 p-4 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="font-bold text-slate-200">📡 已接入的无感公共 TG 频道池（后台游标增量抓取，个人无需订阅）</div>
+                    <div class="flex gap-2">
+                        <input id="pro-new-ch-id" type="text" placeholder="新增频道 ID 或 t.me/xxx" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-1.5 text-slate-100">
+                        <input id="pro-new-ch-name" type="text" placeholder="备注名（选填）" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-1.5 text-slate-100">
+                        <button type="button" onclick="window.ProSuiteUI.addIntelChannel()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">添加频道</button>
+                    </div>
+                </div>
+                <div id="pro-intel-channel-list" class="grid grid-cols-1 md:grid-cols-3 gap-2 max-h-56 overflow-y-auto"></div>
+            </div>
+
+            <!-- 净化搜索结果卡片流 -->
+            <div id="pro-intel-summary" class="text-slate-400">点击「即时搜 + 验活」或「立即抓取全频道今日新片」开始检索。</div>
+            <div id="pro-intel-results" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+        </div>
+    </div>
+
+    <!-- ========================================================== -->
+    <!-- 子工作台 2：封面大师 · 单片豆瓣角标 · 智能合集 · 多版合并 -->
+    <!-- ========================================================== -->
+    <div id="pro-pane-visual" class="pro-subpane hidden space-y-5 text-xs">
+        <div class="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-6 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="text-base font-bold text-white">🎨 封面大师 (5 种风格媒体库大门封面合成与一键替换)</h3>
+                <button type="button" onclick="window.ProSuiteUI.fetchEmbyLibs()" class="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white">读取 Emby 媒体库列表</button>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-5 gap-3">
+                <select id="pro-poster-lib" onchange="window.ProSuiteUI.onSelectEmbyLib(this)" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                    <option value="">-- 请先读取媒体库 --</option>
+                </select>
+                <input id="pro-poster-cn" type="text" placeholder="中文主标题（如：国外高分剧集）" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                <input id="pro-poster-en" type="text" placeholder="英文副标题（如：GLOBAL TV SERIES）" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                <select id="pro-poster-style" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                    <option value="single_2">single_2 · 三卡扇形景深（旗舰推荐）</option>
+                    <option value="single_1">single_1 · 双卡叠放立体投影</option>
+                    <option value="single">single · 单卡高斯模糊主视觉</option>
+                    <option value="grid">grid · 经典 3x3 规整九宫格</option>
+                    <option value="grid_2">grid_2 · 动感倾斜 3x3 瀑布墙</option>
+                </select>
+                <select id="pro-poster-badge" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                    <option value="badge">圆角磨砂数量徽章</option>
+                    <option value="ribbon">金色典藏丝带角标</option>
+                </select>
+            </div>
+            <div class="flex flex-wrap gap-3">
+                <button type="button" onclick="window.ProSuiteUI.generatePoster(false)" class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-semibold">👁️ 仅预览媒体库封面</button>
+                <button type="button" onclick="window.ProSuiteUI.generatePoster(true)" class="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold">🚀 合成并推送至 Emby</button>
+            </div>
+            <div id="pro-poster-preview-wrap" class="hidden pt-2">
+                <img id="pro-poster-preview-img" alt="封面预览" class="max-h-72 rounded-xl border border-slate-700 shadow-xl">
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div class="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-6 space-y-3">
+                <h3 class="text-base font-bold text-white">🏷️ Kometa 单影片海报「评分 + 4K 杜比角标」自动贴纸</h3>
+                <p class="text-slate-400">为上方所选媒体库内的影片海报自动合成左上角评分、右上角 <code>4K · DV</code>、右下角 <code>ATMOS · 中字</code> 角标（自动备份原始纯净海报，随时一键无损还原）。</p>
+                <div class="flex flex-wrap items-center gap-3">
+                    <input id="pro-overlay-limit" type="number" value="30" min="1" max="120" class="w-28 rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100" title="单批处理数量">
+                    <button type="button" onclick="window.ProSuiteUI.applyItemBadges()" class="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-semibold">✨ 为所选库影片贴角标</button>
+                    <button type="button" onclick="window.ProSuiteUI.restoreItemBadges()" class="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white">↩️ 一键无损还原原海报</button>
+                </div>
+            </div>
+
+            <div class="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-6 space-y-3">
+                <h3 class="text-base font-bold text-white">🎬 智能合集 (BoxSet) 自动编排 &amp; 同片多版本合并</h3>
+                <p class="text-slate-400">内置漫威宇宙、8.5+ 必看神作、4K 杜比原盘、周星驰、诺兰、犯罪复仇 6 大合集规则，并支持将同 TMDB ID 重复电影合并为单卡片切换版本。</p>
+                <div class="flex flex-wrap gap-2">
+                    <button type="button" onclick="window.ProSuiteUI.syncCollections(true)" class="px-3.5 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white">预览合集命中</button>
+                    <button type="button" onclick="window.ProSuiteUI.syncCollections(false)" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">🚀 一键在 Emby 生成合集墙</button>
+                    <button type="button" onclick="window.ProSuiteUI.mergeMovieVersions(false)" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold">🔗 合并同片多版本卡片</button>
+                </div>
+            </div>
+        </div>
+        <pre id="pro-visual-output" class="rounded-xl bg-slate-950/80 p-3 text-emerald-300 overflow-x-auto max-h-56 hidden"></pre>
+    </div>
+
+    <!-- ========================================================== -->
+    <!-- 子工作台 3：秒开预提取 · AI字幕精翻 · 全网弹幕 · 片头跳过 -->
+    <!-- ========================================================== -->
+    <div id="pro-pane-play" class="pro-subpane hidden space-y-5 text-xs">
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div class="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-6 space-y-3">
+                <h3 class="text-base font-bold text-white">⚡ 神医级 STRM 256KB 头极速预提取 &amp; 片头跳过 (IntroSkip)</h3>
+                <p class="text-slate-400">仅读取 115 直链前 256KB 字节头提取真实 <code>HEVC / Dolby Vision / Atmos / 内封中字</code> 规格落库，零风控消除首次点播转圈；同时支持查询 TheIntroDB 剧集片头区间。</p>
+                <div class="flex flex-wrap gap-2">
+                    <input id="pro-probe-limit" type="number" value="15" min="1" max="60" class="w-24 rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                    <button type="button" onclick="window.ProSuiteUI.runMediainfoProbe()" class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-semibold">⚡ 批量预提取 STRM 媒体头</button>
+                    <button type="button" onclick="window.ProSuiteUI.scanMissingSubs()" class="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-semibold">🔍 扫描全库缺中字影片</button>
+                </div>
+                <div class="flex flex-wrap gap-2 pt-2 border-t border-slate-800">
+                    <input id="pro-intro-tmdb" type="text" placeholder="剧集 TMDB ID (如 1396)" class="w-36 rounded-lg bg-slate-800 border border-slate-700 px-3 py-1.5 text-slate-100">
+                    <input id="pro-intro-s" type="number" value="1" class="w-16 rounded-lg bg-slate-800 border border-slate-700 px-2 py-1.5 text-slate-100" title="季">
+                    <input id="pro-intro-e" type="number" value="1" class="w-16 rounded-lg bg-slate-800 border border-slate-700 px-2 py-1.5 text-slate-100" title="集">
+                    <button type="button" onclick="window.ProSuiteUI.queryIntroSkip()" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white">查询片头跳过秒数</button>
+                </div>
+            </div>
+
+            <div class="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-6 space-y-3">
+                <h3 class="text-base font-bold text-white">💬 全网追剧弹幕聚合 (B站 + 爱优腾 + 巴哈姆特)</h3>
+                <p class="text-slate-400">通过 <code>/emby302</code> 打开 Emby 网页端将自动悬浮弹幕开关与 PotPlayer/IINA/Infuse 一键唤起条；也可在此手动抓取标准 <code>.xml</code> 弹幕落地。</p>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
+                    <input id="pro-danmu-title" type="text" placeholder="剧名/番名（如：庆余年）" class="md:col-span-2 rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                    <input id="pro-danmu-ep" type="number" value="1" min="1" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100" title="集号">
+                </div>
+                <div class="flex gap-2">
+                    <input id="pro-danmu-xml" type="text" placeholder="选填保存相对路径 如 华语剧集/庆余年/S01E01.xml" class="flex-1 rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                    <button type="button" onclick="window.ProSuiteUI.fetchDanmu()" class="px-4 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 text-white font-semibold">💬 拉取全网弹幕</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- AI 字幕双语精翻与时间轴校准器 -->
+        <div class="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-6 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="text-base font-bold text-white">🌐 AI 大模型双语字幕精翻 &amp; 毫秒级时间轴校准器</h3>
+                <div class="flex flex-wrap gap-2">
+                    <input id="pro-sub-offset" type="number" value="500" step="100" class="w-28 rounded-lg bg-slate-800 border border-slate-700 px-3 py-1.5 text-slate-100" title="平移毫秒 (+延后 / -提前)">
+                    <button type="button" onclick="window.ProSuiteUI.shiftSrt()" class="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white">⏱️ 平移时间轴 (ms)</button>
+                    <button type="button" onclick="window.ProSuiteUI.translateSrt()" class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">🤖 调用 AI 精翻为中英双语</button>
+                </div>
+            </div>
+            <textarea id="pro-sub-text" rows="6" placeholder="在此粘贴 SRT 字幕内容（支持一键毫秒平移时间轴，或直接调用系统已配置的 OpenAI 兼容大模型翻译成上中下英双语字幕）..." class="w-full font-mono rounded-xl bg-slate-950/80 border border-slate-700 p-3 text-slate-200"></textarea>
+        </div>
+        <pre id="pro-play-output" class="rounded-xl bg-slate-950/80 p-3 text-sky-300 overflow-x-auto max-h-60 hidden"></pre>
+    </div>
+
+    <!-- ========================================================== -->
+    <!-- 子工作台 4：302 风控网关 · 权重洗版 · 五盘冷热分层 · 死链自愈 -->
+    <!-- ========================================================== -->
+    <div id="pro-pane-gateway" class="pro-subpane hidden space-y-5 text-xs">
+        <div class="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-6 space-y-4">
+            <h3 class="text-base font-bold text-white">🛡️ 多 Emby 302 安全反代、客户端防盗刷流控、副号秒播 &amp; TG 剧照通知配置</h3>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div>
+                    <label class="block text-slate-300 mb-1">Emby 内网地址</label>
+                    <input id="pro-emby-url" type="text" placeholder="http://192.168.1.100:8096" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                </div>
+                <div>
+                    <label class="block text-slate-300 mb-1">Emby API Key</label>
+                    <input id="pro-emby-key" type="password" placeholder="Emby API Key" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                </div>
+                <div>
+                    <label class="block text-slate-300 mb-1">副号秒播临时夹 CID (`/temp_play`)</label>
+                    <input id="pro-temp-cid" type="text" placeholder="选填：复制秒播目录 CID" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                </div>
+                <div>
+                    <label class="block text-slate-300 mb-1">115 副号 Cookie（选填）</label>
+                    <input id="pro-sub-cookie" type="password" placeholder="UID=...; CID=...; SEID=..." class="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                </div>
+                <div>
+                    <label class="block text-slate-300 mb-1">Telegram Bot Token</label>
+                    <input id="pro-tg-token" type="password" placeholder="123456:ABC-DEF..." class="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                </div>
+                <div>
+                    <label class="block text-slate-300 mb-1">Telegram 通知 Chat ID</label>
+                    <input id="pro-tg-chat" type="text" placeholder="837293210" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                </div>
+                <div>
+                    <label class="block text-slate-300 mb-1">客户端 UA 白名单（逗号分隔，留空放行正常播放器）</label>
+                    <input id="pro-ua-whitelist" type="text" placeholder="例: infuse,vidhub,senplayer,hills,mozilla" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                </div>
+                <div>
+                    <label class="block text-slate-300 mb-1">最大同时播放并发路数（0=不限）</label>
+                    <input id="pro-max-streams" type="number" min="0" max="50" value="0" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                </div>
+                <div>
+                    <label class="block text-slate-300 mb-1">默认一键转存 115 目录 CID</label>
+                    <input id="pro-default-save-cid" type="text" placeholder="0" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                </div>
+                <div>
+                    <label class="block text-slate-300 mb-1">Prowlarr 地址（选填）</label>
+                    <input id="pro-prowlarr-url" type="text" placeholder="http://192.168.1.100:9696" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                </div>
+                <div>
+                    <label class="block text-slate-300 mb-1">Prowlarr API Key（选填）</label>
+                    <input id="pro-prowlarr-key" type="password" placeholder="Prowlarr Key" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                </div>
+                <div>
+                    <label class="block text-slate-300 mb-1">HDHive 签到凭据 / Assrt 字幕 Token</label>
+                    <div class="grid grid-cols-2 gap-2">
+                        <input id="pro-hdhive-cred" type="password" placeholder="HDHive Token" class="rounded-lg bg-slate-800 border border-slate-700 px-2 py-2 text-slate-100">
+                        <input id="pro-assrt-token" type="password" placeholder="Assrt Token" class="rounded-lg bg-slate-800 border border-slate-700 px-2 py-2 text-slate-100">
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-slate-300 mb-1">Emby Webhook 独立认证密钥 / TG 允许指令用户 ID</label>
+                    <div class="grid grid-cols-2 gap-2">
+                        <input id="pro-webhook-secret" type="password" placeholder="Webhook Secret" class="rounded-lg bg-slate-800 border border-slate-700 px-2 py-2 text-slate-100">
+                        <input id="pro-tg-allow-uids" type="text" placeholder="TG 发送人ID(逗号分隔)" class="rounded-lg bg-slate-800 border border-slate-700 px-2 py-2 text-slate-100">
+                    </div>
+                </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-5 pt-1 text-slate-300">
+                <label class="inline-flex items-center gap-2"><input id="pro-enable-copy-play" type="checkbox" class="rounded"><span>启用副号「复制秒播」防风控</span></label>
+                <label class="inline-flex items-center gap-2"><input id="pro-sync-guard-enabled" type="checkbox" checked class="rounded"><span>启用目录树「&gt;1% 防误删熔断」</span></label>
+                <label class="inline-flex items-center gap-2"><input id="pro-enable-web-danmu" type="checkbox" checked class="rounded"><span>启用 Emby Web 弹幕与外置播放器注入</span></label>
+                <label class="inline-flex items-center gap-2"><input id="pro-intel-auto-harvest" type="checkbox" checked class="rounded"><span>启用后台定时无感抓取 115 频道库</span></label>
+                <label class="inline-flex items-center gap-2"><input id="pro-enable-cat-routing" type="checkbox" class="rounded"><span>接收夹启用 `category.yaml` 二级分流</span></label>
+                <label class="inline-flex items-center gap-2"><input id="pro-tg-cmds-enabled" type="checkbox" class="rounded"><span>启用 TG 交互指令</span></label>
+                <label class="inline-flex items-center gap-2"><input id="pro-tg-allow-save" type="checkbox" class="rounded"><span>允许 TG `/save` 转存写指令</span></label>
+            </div>
+            <div class="flex flex-wrap gap-3">
+                <button type="button" onclick="window.ProSuiteUI.saveProConfig()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">💾 保存全局增强配置</button>
+                <button type="button" onclick="window.ProSuiteUI.testPosterNotify()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold">📨 测试 TG 海报通知</button>
+                <button type="button" onclick="window.ProSuiteUI.cleanupTempPlay()" class="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-semibold">🧹 清理秒播临时副本</button>
+                <button type="button" onclick="window.ProSuiteUI.runHdhiveCheckin()" class="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white">🎁 HDHive 签到</button>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <!-- 权重洗版 & 死链自愈 -->
+            <div class="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-6 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h3 class="text-base font-bold text-white">⚖️ 权重洗版查重 &amp; STRM 死链自动换源补档</h3>
+                    <div class="flex flex-wrap gap-2">
+                        <button type="button" onclick="window.ProSuiteUI.scanLocalWash()" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold">🔍 扫描重复项</button>
+                        <button type="button" onclick="window.ProSuiteUI.executeLocalWash()" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold">🧹 执行洗版去重</button>
+                        <button type="button" onclick="window.ProSuiteUI.restoreLocalWash()" class="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white font-semibold">♻️ 还原隔离区</button>
+                        <button type="button" onclick="window.ProSuiteUI.runDeadLinkHealer(false)" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold">🩺 死链找源</button>
+                        <button type="button" onclick="window.ProSuiteUI.runDeadLinkHealer(true)" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-semibold">⚡ 死链自愈</button>
+                    </div>
+                </div>
+                <input id="pro-wash-title" type="text" value="寄生虫.Parasite.2019.2160p.UHD.BluRay.REMUX.DV.HDR10+.TrueHD.Atmos.7.1-国粤双语特效.mkv" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                <div class="flex gap-2">
+                    <select id="pro-wash-policy" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                        <option value="4k_quality_first">4K 原盘画质优先</option>
+                        <option value="dolby_vision_first">杜比视界优先</option>
+                    </select>
+                    <input id="pro-wash-gb" type="number" value="84.9" step="0.1" class="w-24 rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                    <button type="button" onclick="window.ProSuiteUI.testWashScore()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">试算得分</button>
+                </div>
+                <pre id="pro-wash-result" class="rounded-xl bg-slate-950/80 p-3 text-emerald-300 overflow-x-auto max-h-52 hidden"></pre>
+            </div>
+
+            <!-- 五盘搜源矩阵 & 冷片归档诊断 & 分享秒生 STRM -->
+            <div class="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-6 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h3 class="text-base font-bold text-white">☁️ 五盘全向搜源 (115/夸克/阿里/天翼/123) &amp; 冷片诊断</h3>
+                    <button type="button" onclick="window.ProSuiteUI.scanColdMedia()" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold">🧊 扫描超180天未看大体积冷片</button>
+                </div>
+                <div class="flex gap-2">
+                    <input id="pro-five-kw" type="text" placeholder="输入片名检索五盘分享源或 Prowlarr 磁力源..." class="flex-1 rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                    <button type="button" onclick="window.ProSuiteUI.searchFiveClouds()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold">☁️ 五盘齐搜</button>
+                    <button type="button" onclick="window.ProSuiteUI.searchOmniProwlarr()" class="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold">🧲 磁力/多源搜</button>
+                </div>
+                <div class="flex gap-2 pt-1">
+                    <input id="pro-share-url" type="text" placeholder="115 分享链接免转存秒生 STRM..." class="flex-1 rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                    <input id="pro-share-sub" type="text" placeholder="子目录(选填)" class="w-28 rounded-lg bg-slate-800 border border-slate-700 px-2 py-2 text-slate-100">
+                    <button type="button" onclick="window.ProSuiteUI.runShareStrm()" class="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-semibold">秒生STRM</button>
+                </div>
+                <pre id="pro-share-result" class="rounded-xl bg-slate-950/80 p-3 text-sky-300 overflow-x-auto max-h-52 hidden"></pre>
+            </div>
+        </div>
+
+        <!-- 二级分类 YAML & 工具箱 (STRM替换 + 生活事件 + 2FA) -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div class="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-6 space-y-3">
+                <div class="flex items-center justify-between">
+                    <h3 class="text-base font-bold text-white">🎯 二级智能分类策略 (`category.yaml`)</h3>
+                    <button type="button" onclick="window.ProSuiteUI.saveCategoryYaml()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">保存策略</button>
+                </div>
+                <textarea id="pro-cat-yaml" rows="10" class="w-full font-mono rounded-xl bg-slate-950/80 border border-slate-700 p-3 text-slate-200"></textarea>
+            </div>
+
+            <div class="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-6 space-y-4">
+                <h3 class="text-base font-bold text-white">🧰 运维工具箱（STRM 前缀替换 · 115 生活事件 · 双因素 2FA）</h3>
+                <div class="grid grid-cols-2 gap-2">
+                    <input id="pro-strm-old" type="text" placeholder="旧前缀 如 http://192.168.1.2:18080" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                    <input id="pro-strm-new" type="text" placeholder="新前缀 如 https://media.example.com" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <button type="button" onclick="window.ProSuiteUI.replaceStrmPrefix(true)" class="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white">预览命中</button>
+                    <button type="button" onclick="window.ProSuiteUI.replaceStrmPrefix(false)" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white">执行替换</button>
+                    <button type="button" onclick="window.ProSuiteUI.pollLifeEvents()" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white">拉取115生活事件</button>
+                </div>
+                <div class="space-y-2 pt-2 border-t border-slate-800">
+                    <div class="font-semibold text-slate-300">TOTP 双因素动态口令保护</div>
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
+                        <input id="pro-2fa-secret" type="text" placeholder="Base32 密钥" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100 font-mono">
+                        <input id="pro-2fa-code" type="text" maxlength="6" inputmode="numeric" placeholder="新 6 位动态口令" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100 font-mono">
+                        <input id="pro-2fa-current-code" type="text" maxlength="6" inputmode="numeric" placeholder="旧 6 位口令(轮换必填)" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100 font-mono">
+                    </div>
+                    <div class="flex gap-2">
+                        <button type="button" onclick="window.ProSuiteUI.setup2FA()" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white">生成密钥</button>
+                        <button type="button" onclick="window.ProSuiteUI.enable2FA()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white">启用 / 轮换</button>
+                        <button type="button" onclick="window.ProSuiteUI.disable2FA()" class="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white">关闭 2FA</button>
+                    </div>
+                </div>
+                <pre id="pro-toolbox-output" class="rounded-xl bg-slate-950/80 p-3 text-amber-200 overflow-x-auto max-h-44 hidden"></pre>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========================================================== -->
+    <!-- 子工作台 5：Tautulli 家庭观影统计与媒体库 4K 健康大屏 -->
+    <!-- ========================================================== -->
+    <div id="pro-pane-analytics" class="pro-subpane hidden space-y-5 text-xs">
+        <div class="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-6 space-y-5">
+            <div class="flex items-center justify-between">
+                <h3 class="text-base font-bold text-white">📊 私人影院健康度与近 30 天观影统计大屏</h3>
+                <button type="button" onclick="window.ProSuiteUI.loadAnalytics()" class="px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-semibold">刷新统计大屏</button>
+            </div>
+            <div id="pro-ana-kpis" class="grid grid-cols-2 md:grid-cols-4 gap-4"></div>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
+                <div class="rounded-xl bg-slate-950/60 border border-slate-800 p-4 space-y-2">
+                    <div class="font-bold text-slate-200">🎞️ 全库分辨率占比分布</div>
+                    <div id="pro-ana-res" class="space-y-2"></div>
+                </div>
+                <div class="rounded-xl bg-slate-950/60 border border-slate-800 p-4 space-y-2">
+                    <div class="font-bold text-slate-200">🌈 动态范围 (DV / HDR) 分布</div>
+                    <div id="pro-ana-hdr" class="space-y-2"></div>
+                </div>
+                <div class="rounded-xl bg-slate-950/60 border border-slate-800 p-4 space-y-2">
+                    <div class="font-bold text-slate-200">📂 各分类媒体库规模排行</div>
+                    <div id="pro-ana-cats" class="space-y-2"></div>
+                </div>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div class="rounded-xl bg-slate-950/60 border border-slate-800 p-4 space-y-2">
+                    <div class="font-bold text-slate-200">🔥 近 30 天热播影视榜 Top 10</div>
+                    <div id="pro-ana-titles" class="space-y-1.5 text-slate-300"></div>
+                </div>
+                <div class="rounded-xl bg-slate-950/60 border border-slate-800 p-4 space-y-2">
+                    <div class="font-bold text-slate-200">📱 活跃观影成员与播放终端</div>
+                    <div id="pro-ana-clients" class="space-y-1.5 text-slate-300"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        window.ProSuiteUI = {
+            lastIntelItems: [],
+            esc(val) {
+                return String(val ?? '')
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;')
+                    .replace(/"/g, '&quot;')
+                    .replace(/'/g, '&#39;');
+            },
+            async api(path, opts = {}) {
+                const res = await fetch(path, {
+                    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+                    ...opts,
+                });
+                if (res.status === 401) {
+                    window.location.href = '/login';
+                    return { ok: false, msg: '登录已过期，请重新登录' };
+                }
+                try {
+                    return await res.json();
+                } catch (_err) {
+                    return { ok: false, msg: `服务响应异常 (HTTP ${res.status})` };
+                }
+            },
+            notify(msg) {
+                if (typeof showToast === 'function') showToast(msg);
+            },
+            switchSubTab(name) {
+                document.querySelectorAll('#page-pro .pro-subpane').forEach(el => el.classList.add('hidden'));
+                const pane = document.getElementById('pro-pane-' + name);
+                if (pane) pane.classList.remove('hidden');
+                document.querySelectorAll('#page-pro .pro-subtab-btn').forEach(btn => {
+                    const active = btn.getAttribute('data-pro-subtab') === name;
+                    btn.className = active
+                        ? 'pro-subtab-btn px-4 py-2 rounded-xl bg-sky-600 text-white font-semibold'
+                        : 'pro-subtab-btn px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold';
+                });
+                if (name === 'analytics') this.loadAnalytics();
+            },
+            async loadProOverview() {
+                try {
+                    const [d, intel, tgStatus, cy] = await Promise.all([
+                        this.api('/api/pro/config'),
+                        this.api('/api/pro/intel/stats'),
+                        this.api('/api/pro/traffic-guard/status'),
+                        this.api('/api/pro/category-policy'),
+                    ]);
+                    if (d.ok) {
+                        const p = d.pro_suite || {};
+                        document.getElementById('pro-emby-url').value = p.emby_url || '';
+                        document.getElementById('pro-emby-key').value = p.emby_api_key || '';
+                        document.getElementById('pro-temp-cid').value = p.temp_play_cid || '';
+                        document.getElementById('pro-sub-cookie').value = p.sub_cookie_115 || '';
+                        document.getElementById('pro-tg-token').value = p.tg_bot_token || '';
+                        document.getElementById('pro-tg-chat').value = p.tg_chat_id || '';
+                        document.getElementById('pro-ua-whitelist').value = p.ua_whitelist || '';
+                        document.getElementById('pro-max-streams').value = p.max_concurrent_streams || 0;
+                        document.getElementById('pro-default-save-cid').value = p.default_save_cid || '0';
+                        document.getElementById('pro-intel-save-cid').value = p.default_save_cid || '0';
+                        document.getElementById('pro-prowlarr-url').value = p.prowlarr_url || '';
+                        document.getElementById('pro-prowlarr-key').value = p.prowlarr_api_key || '';
+                        document.getElementById('pro-hdhive-cred').value = p.hdhive_credential || '';
+                        document.getElementById('pro-assrt-token').value = p.assrt_token || '';
+                        document.getElementById('pro-webhook-secret').value = p.emby_webhook_secret || '';
+                        document.getElementById('pro-tg-allow-uids').value = Array.isArray(p.tg_allowed_user_ids) ? p.tg_allowed_user_ids.join(',') : (p.tg_allowed_user_ids || '');
+                        document.getElementById('pro-enable-copy-play').checked = !!p.enable_copy_play;
+                        document.getElementById('pro-sync-guard-enabled').checked = p.sync_guard_enabled !== false;
+                        document.getElementById('pro-enable-web-danmu').checked = p.enable_web_danmu !== false;
+                        document.getElementById('pro-intel-auto-harvest').checked = p.intel_auto_harvest !== false;
+                        document.getElementById('pro-enable-cat-routing').checked = !!p.enable_category_routing;
+                        document.getElementById('pro-tg-cmds-enabled').checked = !!p.tg_bot_commands_enabled;
+                        document.getElementById('pro-tg-allow-save').checked = !!p.tg_bot_allow_save;
+
+                        document.getElementById('pro-stat-115').textContent = d.cookie_115_ready ? '已就绪' : '未配置';
+                        const c = d.cache_302 || {};
+                        document.getElementById('pro-stat-302').textContent = `${c.hits || 0} 命中 / ${c.size || 0}`;
+                        document.getElementById('pro-stat-2fa').textContent = p.totp_enabled ? '已保护' : '未开启';
+                    }
+                    if (intel.ok && intel.stats) {
+                        const s = intel.stats;
+                        document.getElementById('pro-stat-intel').textContent = `${s.total_items || 0} 条 (${s.enabled_channels || 0} 源)`;
+                        this.renderIntelChannels(intel.channels || []);
+                        if (!this._bootSearched && Number(s.total_items || 0) > 0) {
+                            this._bootSearched = true;
+                            this.searchIntel({ liveOverride: false, verifyOverride: 0 });
+                        }
+                    }
+                    if (tgStatus.ok) {
+                        document.getElementById('pro-stat-traffic').textContent = `${tgStatus.active_streams || 0} 活跃 / ${tgStatus.blocked_requests || 0} 拦`;
+                    }
+                    if (cy.ok) document.getElementById('pro-cat-yaml').value = cy.yaml || '';
+                    await this.loadSyncGuardEvents();
+                } catch (err) {
+                    console.error(err);
+                }
+            },
+
+            /* ---------- 115 无感频道情报库与实时搜验 ---------- */
+            toggleChannelDrawer() {
+                document.getElementById('pro-intel-channels-drawer').classList.toggle('hidden');
+            },
+            renderIntelChannels(channels) {
+                const box = document.getElementById('pro-intel-channel-list');
+                if (!box) return;
+                box.innerHTML = channels.map(ch => {
+                    const cid = this.esc(ch.channel_id);
+                    const nm = this.esc(ch.channel_name || ch.channel_id);
+                    const on = Number(ch.enabled) === 1;
+                    return `
+                        <div class="flex items-center justify-between gap-2 rounded-lg bg-slate-900 px-3 py-2 border border-slate-800">
+                            <div class="truncate">
+                                <span class="${on ? 'text-emerald-400' : 'text-slate-500'} font-semibold">@${cid}</span>
+                                <span class="text-slate-400 ml-1">${nm} (${Number(ch.total_harvested || 0)})</span>
+                            </div>
+                            <div class="flex gap-1 shrink-0">
+                                <button type="button" data-cid="${cid}" data-en="${on ? '0' : '1'}" onclick="window.ProSuiteUI.toggleIntelChannel(this.dataset.cid, this.dataset.en==='1')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200">${on ? '停用' : '启用'}</button>
+                                <button type="button" data-cid="${cid}" onclick="window.ProSuiteUI.removeIntelChannel(this.dataset.cid)" class="px-2 py-0.5 rounded bg-rose-900/60 hover:bg-rose-700 text-rose-200">删</button>
+                            </div>
+                        </div>`;
+                }).join('');
+            },
+            async addIntelChannel() {
+                const cid = document.getElementById('pro-new-ch-id').value.trim();
+                const name = document.getElementById('pro-new-ch-name').value.trim();
+                if (!cid) return;
+                const r = await this.api('/api/pro/intel/channels', { method: 'POST', body: JSON.stringify({ channel_id: cid, channel_name: name, enabled: true }) });
+                this.notify(r.ok ? `已添加无感频道源 @${r.channel_id}` : (r.msg || '添加失败'));
+                if (r.ok) {
+                    document.getElementById('pro-new-ch-id').value = '';
+                    document.getElementById('pro-new-ch-name').value = '';
+                    await this.loadProOverview();
+                }
+            },
+            async toggleIntelChannel(cid, enabled) {
+                await this.api('/api/pro/intel/channels', { method: 'POST', body: JSON.stringify({ channel_id: cid, enabled }) });
+                await this.loadProOverview();
+            },
+            async removeIntelChannel(cid) {
+                await this.api('/api/pro/intel/channels/' + encodeURIComponent(cid), { method: 'DELETE' });
+                await this.loadProOverview();
+            },
+            async harvestIntelNow() {
+                this.notify('正在后台并发增量抓取 18+ 个 115 频道最新资源并去广告入库...');
+                const r = await this.api('/api/pro/intel/harvest', { method: 'POST', body: JSON.stringify({ pages_per_channel: 2 }) });
+                if (r.ok) {
+                    this.notify(`抓取完成：轮询 ${r.channels_polled} 个频道，净化入库 ${r.harvested_count} 条资源！`);
+                    await this.loadProOverview();
+                    await this.searchIntel();
+                } else {
+                    this.notify(r.msg || '抓取失败');
+                }
+            },
+            async searchIntel(opts = {}) {
+                const kw = document.getElementById('pro-intel-kw').value.trim();
+                const resFilter = document.getElementById('pro-intel-res').value;
+                const live = typeof opts.liveOverride === 'boolean' ? opts.liveOverride : document.getElementById('pro-intel-live').checked;
+                const onlyValid = document.getElementById('pro-intel-only-valid').checked;
+                const verifyTop = typeof opts.verifyOverride === 'number' ? opts.verifyOverride : 8;
+                const sumEl = document.getElementById('pro-intel-summary');
+                sumEl.textContent = verifyTop > 0 ? '正在检索本地无广告库并实时验活 115 分享链接，请稍候...' : '正在读取本地无广告情报库...';
+
+                const r = await this.api('/api/pro/intel/search', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        keyword: kw,
+                        live_remote: live,
+                        only_valid: onlyValid,
+                        resolution: resFilter,
+                        auto_verify_top: verifyTop,
+                    }),
+                });
+                if (!r.ok) {
+                    sumEl.textContent = r.msg || '搜索失败';
+                    return;
+                }
+                this.lastIntelItems = r.items || [];
+                sumEl.textContent = `共命中 ${r.count || 0} 条无广告纯净 115 资源（本次实时穿透新收录 ${r.live_harvested || 0} 条）`;
+                this.renderIntelResults(this.lastIntelItems);
+                if (r.stats) {
+                    document.getElementById('pro-stat-intel').textContent = `${r.stats.total_items || 0} 条 (${r.stats.enabled_channels || 0} 源)`;
+                }
+            },
+            renderIntelResults(items) {
+                const box = document.getElementById('pro-intel-results');
+                if (!items.length) {
+                    box.innerHTML = '<div class="text-slate-500 py-6">未找到匹配的 115 资源，可尝试精简关键词或点击右上角「立即抓取全频道今日新片」。</div>';
+                    return;
+                }
+                box.innerHTML = items.map(it => {
+                    const sc = this.esc(it.share_code);
+                    const pw = this.esc(it.receive_code || '');
+                    const rawUrl = String(it.share_url || '').trim();
+                    const safeHref = /^https?:\/\//i.test(rawUrl) ? this.esc(rawUrl) : '#';
+                    const url = this.esc(rawUrl);
+                    const title = this.esc(it.clean_title);
+                    const content = this.esc(it.clean_content || '').replace(/\n/g, '<br>');
+                    const ch = this.esc(it.channel_id || 'intel');
+                    const status = it.alive_status || 'unknown';
+                    let badgeHtml = '<span class="px-2 py-0.5 rounded bg-slate-700 text-slate-300">⏳ 待验活</span>';
+                    if (status === 'valid') {
+                        const szTxt = it.total_gb > 0 ? ` · ${Number(it.total_gb).toFixed(2)} GB` : '';
+                        const vcTxt = it.video_count > 0 ? ` · ${Number(it.video_count)} 视频` : '';
+                        badgeHtml = `<span class="px-2 py-0.5 rounded bg-emerald-900/80 text-emerald-300 border border-emerald-600/50 font-semibold">✅ 有效存活${szTxt}${vcTxt}</span>`;
+                    } else if (status === 'dead') {
+                        badgeHtml = '<span class="px-2 py-0.5 rounded bg-rose-900/80 text-rose-300">❌ 链接已失效</span>';
+                    } else if (status === 'bad_pwd') {
+                        badgeHtml = '<span class="px-2 py-0.5 rounded bg-amber-900/80 text-amber-300">⚠️ 访问码不匹配</span>';
+                    }
+                    const tags = String(it.quality_tags || '').split(',').filter(Boolean).map(t => `<span class="px-1.5 py-0.5 rounded bg-sky-950 text-sky-300 border border-sky-800/60">${this.esc(t)}</span>`).join('');
+                    const samples = (it.sample_files || []).slice(0, 2).map(s => `<div class="truncate text-slate-400 font-mono text-[11px]">🎞️ ${this.esc(s)}</div>`).join('');
+
+                    return `
+                        <div class="rounded-xl border border-slate-700/70 bg-slate-950/75 p-4 flex flex-col justify-between gap-3">
+                            <div class="space-y-2">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <div class="font-bold text-sm text-white">${title}</div>
+                                    ${badgeHtml}
+                                </div>
+                                <div class="flex flex-wrap gap-1.5 items-center">
+                                    ${tags}
+                                    <span class="text-slate-500 ml-auto">来源: @${ch}</span>
+                                </div>
+                                <div class="text-slate-300 leading-relaxed line-clamp-3">${content}</div>
+                                ${samples ? `<div class="rounded-lg bg-slate-900/90 p-2 space-y-0.5">${samples}</div>` : ''}
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
+                                <button type="button" data-sc="${sc}" data-pw="${pw}" onclick="window.ProSuiteUI.saveIntelItem(this.dataset.sc, this.dataset.pw)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">📥 一键转存 115</button>
+                                <button type="button" data-url="${url}" onclick="window.ProSuiteUI.quickShareStrm(this.dataset.url)" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold">⚡ 免转存秒生STRM</button>
+                                <button type="button" data-sc="${sc}" data-pw="${pw}" onclick="window.ProSuiteUI.verifySingleCard(this.dataset.sc, this.dataset.pw)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200">🔍 验活</button>
+                                <a href="${safeHref}" target="_blank" rel="noopener noreferrer" class="ml-auto text-sky-400 hover:underline font-mono">${sc}${pw ? ` (${pw})` : ''} ↗</a>
+                            </div>
+                        </div>`;
+                }).join('');
+            },
+            async verifySingleCard(sc, pw) {
+                const r = await this.api('/api/pro/intel/verify', { method: 'POST', body: JSON.stringify({ links: [{ share_code: sc, receive_code: pw }] }) });
+                if (r.ok && r.results && r.results[0]) {
+                    const v = r.results[0];
+                    this.notify(v.alive_status === 'valid' ? `✅ 链接有效！共 ${v.total_gb} GB / ${v.video_count} 个视频` : `❌ 状态: ${v.alive_status} (${v.error || ''})`);
+                    await this.searchIntel();
+                }
+            },
+            async batchVerifyRendered() {
+                const links = (this.lastIntelItems || []).slice(0, 20).map(x => ({ share_code: x.share_code, receive_code: x.receive_code }));
+                if (!links.length) return;
+                this.notify(`正在并发检测前 ${links.length} 条 115 链接有效性...`);
+                const r = await this.api('/api/pro/intel/verify', { method: 'POST', body: JSON.stringify({ links }) });
+                if (r.ok) {
+                    const validCnt = (r.results || []).filter(x => x.alive_status === 'valid').length;
+                    this.notify(`验活完成：${validCnt} / ${r.count} 条确认有效存活！`);
+                    await this.searchIntel();
+                }
+            },
+            async saveIntelItem(sc, pw) {
+                const cid = document.getElementById('pro-intel-save-cid').value.trim() || '0';
+                const r = await this.api('/api/pro/intel/save', { method: 'POST', body: JSON.stringify({ share_code: sc, receive_code: pw, target_cid: cid }) });
+                this.notify(r.ok ? `🎉 转存成功！已保存至目录 CID=${cid}` : (r.msg || '转存失败'));
+            },
+            async quickShareStrm(shareUrl) {
+                const r = await this.api('/api/pro/share-strm/generate', { method: 'POST', body: JSON.stringify({ share_url: shareUrl }) });
+                this.notify(r.ok ? `⚡ 已免转存生成 ${r.strm_count} 个 STRM 文件！` : (r.msg || '生成失败'));
+            },
+
+            /* ---------- 防误删熔断审批 ---------- */
+            async loadSyncGuardEvents() {
+                const r = await this.api('/api/pro/sync-guard/events');
+                const banner = document.getElementById('pro-guard-banner');
+                const listEl = document.getElementById('pro-guard-list');
+                const pending = (r.events || []).filter(e => e.status === 'pending_confirm');
+                document.getElementById('pro-stat-guard').textContent = `${pending.length} 件`;
+                if (!pending.length) {
+                    banner.classList.add('hidden');
+                    listEl.innerHTML = '';
+                    return;
+                }
+                banner.classList.remove('hidden');
+                listEl.innerHTML = pending.map(ev => {
+                    const eid = this.esc(ev.event_id);
+                    const scope = this.esc(ev.scope_id);
+                    const cnt = Number(ev.delete_count || 0);
+                    const pct = (Number(ev.ratio || 0) * 100).toFixed(2);
+                    return `
+                    <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-900/90 p-3 border border-rose-500/30">
+                        <div>
+                            <div class="font-semibold text-white">范围：${scope} · 待删 ${cnt} 个 STRM（占比 ${pct}%）</div>
+                            <div class="text-slate-400">事件号：${eid}</div>
+                        </div>
+                        <div class="flex gap-2">
+                            <button type="button" data-eid="${eid}" onclick="window.ProSuiteUI.resolveGuard(this.dataset.eid, 'approve')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">批准并执行清理</button>
+                            <button type="button" data-eid="${eid}" onclick="window.ProSuiteUI.resolveGuard(this.dataset.eid, 'cancel')" class="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white">忽略取消</button>
+                        </div>
+                    </div>`;
+                }).join('');
+            },
+            async resolveGuard(eventId, action) {
+                const r = await this.api(`/api/pro/sync-guard/${action}`, { method: 'POST', body: JSON.stringify({ event_id: eventId }) });
+                this.notify(r.ok ? (action === 'approve' ? `已放行并清理 ${r.deleted_strm_count || 0} 个 STRM` : '已取消熔断挂起') : '操作失败');
+                await this.loadSyncGuardEvents();
+            },
+
+            /* ---------- 视觉海报、单片角标、合集与多版本合并 ---------- */
+            onSelectEmbyLib(sel) {
+                const opt = sel.options[sel.selectedIndex];
+                if (opt && opt.dataset.name) document.getElementById('pro-poster-cn').value = opt.dataset.name;
+            },
+            async fetchEmbyLibs() {
+                const emby_url = document.getElementById('pro-emby-url').value.trim();
+                const api_key = document.getElementById('pro-emby-key').value.trim();
+                const r = await this.api('/api/pro/poster/libraries', {
+                    method: 'POST',
+                    body: JSON.stringify({ emby_url, api_key }),
+                });
+                const sel = document.getElementById('pro-poster-lib');
+                if (!r.ok) { this.notify(r.msg || '获取媒体库失败'); return; }
+                sel.innerHTML = r.libraries.map(l => {
+                    const id = this.esc(l.id);
+                    const nm = this.esc(l.name);
+                    return `<option value="${id}" data-name="${nm}">${nm} (ID: ${id})</option>`;
+                }).join('');
+                if (r.libraries[0]) document.getElementById('pro-poster-cn').value = r.libraries[0].name;
+                this.notify(`已读取 ${r.libraries.length} 个 Emby 媒体库`);
+            },
+            async generatePoster(pushToEmby) {
+                const payload = {
+                    emby_url: document.getElementById('pro-emby-url').value.trim(),
+                    emby_api_key: document.getElementById('pro-emby-key').value.trim(),
+                    library_id: document.getElementById('pro-poster-lib').value,
+                    title_cn: document.getElementById('pro-poster-cn').value.trim(),
+                    title_en: document.getElementById('pro-poster-en').value.trim(),
+                    style: document.getElementById('pro-poster-style').value,
+                    badge_style: document.getElementById('pro-poster-badge').value,
+                    push_to_emby: !!pushToEmby,
+                };
+                const r = await this.api('/api/pro/poster/generate', { method: 'POST', body: JSON.stringify(payload) });
+                if (r.ok && r.preview_data_url) {
+                    document.getElementById('pro-poster-preview-img').src = r.preview_data_url;
+                    document.getElementById('pro-poster-preview-wrap').classList.remove('hidden');
+                    this.notify(pushToEmby ? '封面已推送至 Emby！' : '封面预览已生成');
+                } else {
+                    this.notify(r.msg || '生成失败');
+                }
+            },
+            showOut(id, data) {
+                const el = document.getElementById(id);
+                el.textContent = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
+                el.classList.remove('hidden');
+            },
+            async applyItemBadges() {
+                const libId = document.getElementById('pro-poster-lib').value;
+                const limit = parseInt(document.getElementById('pro-overlay-limit').value || '30', 10);
+                const r = await this.api('/api/pro/poster-overlay/apply', { method: 'POST', body: JSON.stringify({ library_id: libId, limit }) });
+                this.showOut('pro-visual-output', r);
+                this.notify(r.ok ? `已成功为 ${r.updated_count} 部影片贴上评分与画质角标` : (r.msg || '执行失败'));
+            },
+            async restoreItemBadges() {
+                const r = await this.api('/api/pro/poster-overlay/restore', { method: 'POST', body: '{}' });
+                this.showOut('pro-visual-output', r);
+                this.notify(r.ok ? `已无损还原 ${r.restored_count} 张原始海报` : (r.msg || '还原失败'));
+            },
+            async syncCollections(dryRun) {
+                if (!dryRun && !this._lastCollectionPlanId) {
+                    const pre = await this.api('/api/pro/collections/sync', { method: 'POST', body: JSON.stringify({ dry_run: true }) });
+                    if (!pre.ok || !pre.plan_id) { this.showOut('pro-visual-output', pre); this.notify(pre.msg || '预览失败'); return; }
+                    this._lastCollectionPlanId = pre.plan_id;
+                    if (!confirm(`已生成智能合集计划 (${pre.plan_id})，共扫描 ${pre.scanned_movies || 0} 部电影，确认提交写入 Emby 吗？`)) {
+                        this.showOut('pro-visual-output', pre);
+                        return;
+                    }
+                }
+                const body = dryRun ? { dry_run: true } : { dry_run: false, confirm_plan_id: this._lastCollectionPlanId };
+                const r = await this.api('/api/pro/collections/sync', { method: 'POST', body: JSON.stringify(body) });
+                if (dryRun && r.plan_id) this._lastCollectionPlanId = r.plan_id;
+                this.showOut('pro-visual-output', r);
+                this.notify(r.ok ? (dryRun ? '合集匹配预览已生成' : 'Emby 智能合集已按确认计划同步完成！') : (r.msg || '同步部分失败，可重试续跑'));
+            },
+            async mergeMovieVersions(dryRun) {
+                if (!dryRun && !this._lastMergePlanId) {
+                    const pre = await this.api('/api/pro/emby/merge-versions', { method: 'POST', body: JSON.stringify({ dry_run: true }) });
+                    if (!pre.ok || !pre.plan_id) { this.showOut('pro-visual-output', pre); this.notify(pre.msg || '预览失败'); return; }
+                    this._lastMergePlanId = pre.plan_id;
+                    if (!confirm(`已发现 ${pre.merged_group_count || 0} 组同 TMDB 多版本影片 (${pre.plan_id})，确认执行合并吗？`)) {
+                        this.showOut('pro-visual-output', pre);
+                        return;
+                    }
+                }
+                const body = dryRun ? { dry_run: true } : { dry_run: false, confirm_plan_id: this._lastMergePlanId };
+                const r = await this.api('/api/pro/emby/merge-versions', { method: 'POST', body: JSON.stringify(body) });
+                if (dryRun && r.plan_id) this._lastMergePlanId = r.plan_id;
+                this.showOut('pro-visual-output', r);
+                this.notify(r.ok ? `多版本处理完成：共 ${r.merged_group_count || 0} 组` : (r.msg || '部分合并失败，可重试续跑'));
+            },
+
+            /* ---------- 秒开预提取、字幕与弹幕 ---------- */
+            async runMediainfoProbe() {
+                const limit = parseInt(document.getElementById('pro-probe-limit').value || '15', 10);
+                this.notify('正在仅读取前 256KB 头极速解析 STRM 媒体规格...');
+                const r = await this.api('/api/pro/mediainfo/probe-batch', { method: 'POST', body: JSON.stringify({ limit }) });
+                this.showOut('pro-play-output', r);
+                this.notify(r.ok ? `已完成 ${r.probed_count} 个 STRM 的媒体头提取` : (r.msg || '提取失败'));
+            },
+            async scanMissingSubs() {
+                const r = await this.api('/api/pro/subtitles/scan-missing?limit=80');
+                this.showOut('pro-play-output', r);
+                this.notify(r.ok ? `扫描 ${r.scanned_strm_count} 个 STRM，发现 ${r.missing_count} 个疑似缺中字条目` : (r.msg || '扫描失败'));
+            },
+            async queryIntroSkip() {
+                const tid = encodeURIComponent(document.getElementById('pro-intro-tmdb').value.trim());
+                const s = parseInt(document.getElementById('pro-intro-s').value || '1', 10);
+                const e = parseInt(document.getElementById('pro-intro-e').value || '1', 10);
+                const r = await this.api(`/api/pro/emby/intro-skip?tmdb_id=${tid}&season=${s}&episode=${e}`);
+                this.showOut('pro-play-output', r);
+            },
+            async fetchDanmu() {
+                const title = document.getElementById('pro-danmu-title').value.trim();
+                const episode = parseInt(document.getElementById('pro-danmu-ep').value || '1', 10);
+                const save_rel_xml = document.getElementById('pro-danmu-xml').value.trim();
+                const r = await this.api('/api/pro/danmu/fetch', { method: 'POST', body: JSON.stringify({ title, episode, save_rel_xml }) });
+                this.showOut('pro-play-output', { ...r, comments: (r.comments || []).slice(0, 15) });
+                this.notify(r.ok && r.matched ? `成功拉取 ${r.count} 条全网弹幕！` : (r.msg || '未匹配到弹幕'));
+            },
+            async shiftSrt() {
+                const srt_text = document.getElementById('pro-sub-text').value;
+                const offset_ms = parseInt(document.getElementById('pro-sub-offset').value || '0', 10);
+                const r = await this.api('/api/pro/subtitles/shift', { method: 'POST', body: JSON.stringify({ srt_text, offset_ms }) });
+                if (r.ok && r.srt) {
+                    document.getElementById('pro-sub-text').value = r.srt;
+                    this.notify(`时间轴已平移 ${offset_ms} ms`);
+                } else {
+                    this.notify(r.msg || '平移失败');
+                }
+            },
+            async translateSrt() {
+                const srt_text = document.getElementById('pro-sub-text').value;
+                this.notify('正在调用 AI 大模型批量上下文精翻双语字幕...');
+                const r = await this.api('/api/pro/subtitles/translate-llm', { method: 'POST', body: JSON.stringify({ srt_text, bilingual: true }) });
+                if (r.ok && r.srt) {
+                    document.getElementById('pro-sub-text').value = r.srt;
+                    this.notify(`精翻完成：共翻译 ${r.translated_count} / ${r.cue_count} 句台词！`);
+                } else {
+                    this.notify(r.msg || '翻译失败');
+                }
+            },
+
+            /* ---------- 302 网关配置、权重洗版、五盘搜源、冷片与死链自愈 ---------- */
+            async saveProConfig() {
+                const payload = {
+                    emby_url: document.getElementById('pro-emby-url').value.trim(),
+                    emby_api_key: document.getElementById('pro-emby-key').value.trim(),
+                    temp_play_cid: document.getElementById('pro-temp-cid').value.trim(),
+                    sub_cookie_115: document.getElementById('pro-sub-cookie').value.trim(),
+                    tg_bot_token: document.getElementById('pro-tg-token').value.trim(),
+                    tg_chat_id: document.getElementById('pro-tg-chat').value.trim(),
+                    ua_whitelist: document.getElementById('pro-ua-whitelist').value.trim(),
+                    max_concurrent_streams: parseInt(document.getElementById('pro-max-streams').value || '0', 10),
+                    default_save_cid: document.getElementById('pro-default-save-cid').value.trim() || '0',
+                    prowlarr_url: document.getElementById('pro-prowlarr-url').value.trim(),
+                    prowlarr_api_key: document.getElementById('pro-prowlarr-key').value.trim(),
+                    hdhive_credential: document.getElementById('pro-hdhive-cred').value.trim(),
+                    assrt_token: document.getElementById('pro-assrt-token').value.trim(),
+                    emby_webhook_secret: document.getElementById('pro-webhook-secret').value.trim(),
+                    tg_allowed_user_ids: document.getElementById('pro-tg-allow-uids').value.trim(),
+                    enable_copy_play: document.getElementById('pro-enable-copy-play').checked,
+                    sync_guard_enabled: document.getElementById('pro-sync-guard-enabled').checked,
+                    enable_web_danmu: document.getElementById('pro-enable-web-danmu').checked,
+                    intel_auto_harvest: document.getElementById('pro-intel-auto-harvest').checked,
+                    enable_category_routing: document.getElementById('pro-enable-cat-routing').checked,
+                    tg_bot_commands_enabled: document.getElementById('pro-tg-cmds-enabled').checked,
+                    tg_bot_allow_save: document.getElementById('pro-tg-allow-save').checked,
+                };
+                const r = await this.api('/api/pro/config', { method: 'POST', body: JSON.stringify(payload) });
+                this.notify(r.ok ? '全局增强配置已保存' : (r.msg || '保存失败'));
+                await this.loadProOverview();
+            },
+            async testWashScore() {
+                const r = await this.api('/api/pro/wash/score-test', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        title: document.getElementById('pro-wash-title').value,
+                        policy_id: document.getElementById('pro-wash-policy').value,
+                        size_gb: parseFloat(document.getElementById('pro-wash-gb').value || '0'),
+                    }),
+                });
+                this.showOut('pro-wash-result', r);
+            },
+            async scanLocalWash() {
+                const r = await this.api('/api/pro/wash/scan-local', { method: 'POST', body: JSON.stringify({ policy_id: document.getElementById('pro-wash-policy').value }) });
+                if (r.plan_id) this._lastWashPlanId = r.plan_id;
+                this.showOut('pro-wash-result', r);
+                this.notify(`扫描 ${r.scanned_strm_count || 0} 个受管 STRM，生成洗版计划 ${r.plan_id || ''} (${r.duplicate_group_count || 0} 组)`);
+            },
+            async executeLocalWash() {
+                if (!this._lastWashPlanId) {
+                    this.notify('请先点击「扫描重复项」生成可核验的洗版计划，再确认执行');
+                    return;
+                }
+                if (!confirm(`确认按已核验计划 (${this._lastWashPlanId}) 将低分重复受管 STRM 移入可恢复隔离区并同步索引吗？`)) return;
+                const r = await this.api('/api/pro/wash/execute-local', { method: 'POST', body: JSON.stringify({ plan_id: this._lastWashPlanId }) });
+                this.showOut('pro-wash-result', r);
+                this.notify(r.ok ? `洗版完成：隔离 ${r.deleted_strm_count} 个低分重复 STRM，清理 ${r.removed_empty_dirs} 个空目录` : (r.msg || '执行失败'));
+            },
+            async restoreLocalWash() {
+                const pid = this._lastWashPlanId || prompt('请输入需还原的洗版计划 ID (plan_id)：', '');
+                if (!pid) return;
+                const r = await this.api('/api/pro/wash/restore', { method: 'POST', body: JSON.stringify({ plan_id: pid.trim() }) });
+                this.showOut('pro-wash-result', r);
+                this.notify(r.ok ? `已从隔离区无损还原 ${r.restored_count || 0} 个 STRM 文件` : (r.msg || '还原失败'));
+            },
+            async runDeadLinkHealer(autoTransfer) {
+                if (autoTransfer && !this._lastHealPlanId) {
+                    this.notify('请先点击「死链找源」完成只读巡检与季集核验，生成计划后再点击「死链自愈」');
+                    return;
+                }
+                const body = autoTransfer ? { auto_transfer: true, confirm_plan_id: this._lastHealPlanId } : { auto_transfer: false };
+                const r = await this.api('/api/pro/healer/patrol', { method: 'POST', body: JSON.stringify(body) });
+                if (!autoTransfer && r.plan_id) this._lastHealPlanId = r.plan_id;
+                this.showOut('pro-wash-result', r);
+                this.notify(autoTransfer ? (r.ok ? `自愈完成：已验证修复 ${r.healed_verified_count || 0} 项` : (r.msg || '自愈失败')) : `巡检 ${r.scanned_strm_count || 0} 个 STRM，发现异常 ${r.broken_count || 0} 项`);
+            },
+            async searchFiveClouds() {
+                const kw = encodeURIComponent(document.getElementById('pro-five-kw').value.trim());
+                if (!kw) return;
+                const r = await this.api(`/api/pro/clouds/matrix-search?kw=${kw}`);
+                this.showOut('pro-share-result', r);
+                this.notify(r.ok ? `五盘合搜命中 ${r.total_count || 0} 条资源` : (r.msg || '搜索失败'));
+            },
+            async searchOmniProwlarr() {
+                const kw = encodeURIComponent(document.getElementById('pro-five-kw').value.trim());
+                if (!kw) return;
+                const r = await this.api(`/api/pro/omni-search?kw=${kw}`);
+                this.showOut('pro-share-result', r);
+                this.notify(r.ok ? `多源聚合（Prowlarr磁力+115+Nullbr）命中 ${r.count || 0} 条资源` : (r.msg || '搜索失败'));
+            },
+            async scanColdMedia() {
+                const r = await this.api('/api/pro/clouds/cold-media?days=180');
+                this.showOut('pro-share-result', r);
+                this.notify(r.ok ? `筛出 ${r.total_cold_count || 0} 部超 180 天未看的冷片` : (r.msg || '查询失败'));
+            },
+            async runShareStrm() {
+                const r = await this.api('/api/pro/share-strm/generate', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        share_url: document.getElementById('pro-share-url').value.trim(),
+                        subfolder: document.getElementById('pro-share-sub').value.trim(),
+                    }),
+                });
+                this.showOut('pro-share-result', r);
+                this.notify(r.ok ? `成功秒生 ${r.strm_count || 0} 个 STRM` : (r.msg || '生成失败'));
+            },
+            async saveCategoryYaml() {
+                const r = await this.api('/api/pro/category-policy', { method: 'POST', body: JSON.stringify({ yaml: document.getElementById('pro-cat-yaml').value }) });
+                this.notify(r.ok ? '二级分类策略已保存' : (r.msg || '保存失败'));
+            },
+            async testPosterNotify() {
+                const r = await this.api('/api/pro/notify/test', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        tg_bot_token: document.getElementById('pro-tg-token').value.trim(),
+                        tg_chat_id: document.getElementById('pro-tg-chat').value.trim(),
+                    }),
+                });
+                this.showOut('pro-toolbox-output', r);
+            },
+            async cleanupTempPlay() {
+                const r = await this.api('/api/pro/emby302/cleanup-temp', { method: 'POST', body: '{}' });
+                this.showOut('pro-toolbox-output', r);
+                await this.loadProOverview();
+            },
+            async runHdhiveCheckin() {
+                const r = await this.api('/api/pro/hdhive/checkin', { method: 'POST', body: JSON.stringify({ credential: document.getElementById('pro-hdhive-cred').value.trim() }) });
+                this.showOut('pro-toolbox-output', r);
+            },
+            async replaceStrmPrefix(dryRun) {
+                if (!dryRun && !confirm('确认正式批量替换受管 STRM 根目录下的匹配前缀吗？')) return;
+                const r = await this.api('/api/pro/strm-replace', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        old_prefix: document.getElementById('pro-strm-old').value.trim(),
+                        new_prefix: document.getElementById('pro-strm-new').value.trim(),
+                        dry_run: !!dryRun,
+                        confirm: !dryRun,
+                    }),
+                });
+                this.showOut('pro-toolbox-output', r);
+            },
+            async pollLifeEvents() {
+                const r = await this.api('/api/pro/life-events?seconds=600');
+                this.showOut('pro-toolbox-output', r);
+            },
+            async setup2FA() {
+                const r = await this.api('/api/pro/2fa/setup', { method: 'POST', body: '{}' });
+                if (r.ok && r.secret) document.getElementById('pro-2fa-secret').value = r.secret;
+                this.showOut('pro-toolbox-output', r);
+            },
+            async enable2FA() {
+                const secret = document.getElementById('pro-2fa-secret').value.trim();
+                const code = document.getElementById('pro-2fa-code').value.trim();
+                const current_code = (document.getElementById('pro-2fa-current-code')?.value || '').trim();
+                const payload = { secret, code, enable: true };
+                if (current_code) payload.current_code = current_code;
+                const r = await this.api('/api/pro/2fa/verify', { method: 'POST', body: JSON.stringify(payload) });
+                this.notify(r.ok ? '双因素认证已开启/更新（其他旧会话已自动失效）' : (r.msg || '口令校验失败'));
+                await this.loadProOverview();
+            },
+            async disable2FA() {
+                const code = document.getElementById('pro-2fa-code').value.trim();
+                const r = await this.api('/api/pro/2fa/disable', { method: 'POST', body: JSON.stringify({ code }) });
+                this.notify(r.ok ? '双因素认证已关闭' : (r.msg || '关闭失败'));
+                await this.loadProOverview();
+            },
+
+            /* ---------- 观影与健康大屏 ---------- */
+            renderBars(containerId, obj, total) {
+                const el = document.getElementById(containerId);
+                const entries = Object.entries(obj || {});
+                if (!entries.length) { el.innerHTML = '<div class="text-slate-500">暂无数据</div>'; return; }
+                const denom = Math.max(1, total || entries.reduce((a, b) => a + Number(b[1] || 0), 0));
+                el.innerHTML = entries.map(([k, v]) => {
+                    const pct = Math.min(100, Math.round((Number(v || 0) / denom) * 100));
+                    return `
+                        <div>
+                            <div class="flex justify-between text-slate-300 mb-0.5"><span>${this.esc(k)}</span><span>${Number(v)} (${pct}%)</span></div>
+                            <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden"><div class="h-full bg-sky-500 rounded-full" style="width:${pct}%"></div></div>
+                        </div>`;
+                }).join('');
+            },
+            async loadAnalytics() {
+                const d = await this.api('/api/pro/analytics/dashboard');
+                if (!d.ok) return;
+                document.getElementById('pro-ana-kpis').innerHTML = `
+                    <div class="rounded-xl bg-slate-800/80 p-4 border border-slate-700/50"><div class="text-slate-400">全库有效 STRM</div><div class="text-2xl font-black text-white mt-1">${Number(d.total_strm_files || 0).toLocaleString()}</div></div>
+                    <div class="rounded-xl bg-slate-800/80 p-4 border border-slate-700/50"><div class="text-slate-400">4K 超高清占比</div><div class="text-2xl font-black text-emerald-400 mt-1">${Number(d.ratio_4k_pct || 0)}%</div></div>
+                    <div class="rounded-xl bg-slate-800/80 p-4 border border-slate-700/50"><div class="text-slate-400">302 直链缓存命中率</div><div class="text-2xl font-black text-sky-400 mt-1">${Number(d.cache_hit_rate_pct || 0)}%</div></div>
+                    <div class="rounded-xl bg-slate-800/80 p-4 border border-slate-700/50"><div class="text-slate-400">近 30 天点播次数</div><div class="text-2xl font-black text-amber-300 mt-1">${Number(d.plays_last_30d || 0)}</div></div>
+                `;
+                this.renderBars('pro-ana-res', d.resolution_breakdown, d.total_strm_files);
+                this.renderBars('pro-ana-hdr', d.hdr_breakdown, d.total_strm_files);
+                this.renderBars('pro-ana-cats', d.category_breakdown, d.total_strm_files);
+                document.getElementById('pro-ana-titles').innerHTML = (d.top_titles || []).length
+                    ? d.top_titles.map((t, i) => `<div class="flex justify-between"><span>#${i+1} ${this.esc(t.title)}</span><span class="text-sky-400 font-semibold">${Number(t.plays)} 次</span></div>`).join('')
+                    : '<div class="text-slate-500">暂无近期播放记录（通过 /emby302 或 Webhook 播放将自动统计）</div>';
+                const uHtml = (d.top_users || []).map(u => `<span class="inline-block mr-3">👤 ${this.esc(u.user)}: <b>${Number(u.plays)}</b></span>`).join('');
+                const cHtml = (d.top_clients || []).map(c => `<span class="inline-block mr-3">📱 ${this.esc(c.client)}: <b>${Number(c.plays)}</b></span>`).join('');
+                document.getElementById('pro-ana-clients').innerHTML = (uHtml || cHtml)
+                    ? `<div>${uHtml}</div><div class="pt-2 border-t border-slate-800 mt-2">${cHtml}</div>`
+                    : '<div class="text-slate-500">暂无终端分布记录</div>';
+            }
+        };
+    </script>
+</section>

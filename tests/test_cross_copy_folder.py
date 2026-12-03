@@ -524,12 +524,12 @@ class TestFolderJobBranch(FolderJobsTestBase):
         with patch.object(xcf, "copy_folder_across_clouds", return_value=result):
             self._run(job_id)
         job = ccj.get_cross_copy_job(job_id)
-        # 任务状态机不变：任务算完成，明细里带 partial 与失败清单
-        self.assertEqual(job["status"], "completed")
+        # P2-04：部分失败绝不记为 completed（防止同源去重阻止后续补齐重试），同时完整保留 partial 与失败清单
+        self.assertEqual(job["status"], "failed")
         self.assertEqual(job["result"]["status"], "partial")
         self.assertEqual(job["result"]["files_failed"], 1)
         self.assertEqual(job["result"]["failures"][0]["rel_path"], "b.mkv")
-        self.assertIn("部分完成", job["status_detail"])
+        self.assertIn("部分完成", job["error_message"])
 
     def test_all_failed_result_marks_job_failed(self):
         job_id = self._create_folder_job()

@@ -12,18 +12,29 @@ async def start_next_subscription_job() -> None:
             schedule_ui_state_push(0)
             return
         next_job = subscription_queue.pop(0)
+        # P2-06：出队同时原子占坑 running=True，消除并发二次入队时的派发竞态与丢单
+        subscription_status["running"] = True
+        subscription_status["current_task"] = str(next_job.get("task_name", "") or "")
         subscription_status["queued"] = [item["task_name"] for item in subscription_queue]
     schedule_ui_state_push(0)
 
     from .subscription import run_subscription_task
 
-    submit_background(
-        run_subscription_task,
-        next_job["task_name"],
-        trigger=next_job.get("trigger", "queued"),
-        manual_candidate=next_job.get("manual_candidate"),
-        label="subscription-job",
-    )
+    try:
+        submit_background(
+            run_subscription_task,
+            next_job["task_name"],
+            trigger=next_job.get("trigger", "queued"),
+            manual_candidate=next_job.get("manual_candidate"),
+            _claimed=True,
+            label="subscription-job",
+        )
+    except Exception:
+        with subscription_queue_lock:
+            subscription_status["running"] = False
+            subscription_status["current_task"] = ""
+        schedule_ui_state_push(0)
+        raise
 
 
 def queue_subscription_job(task_name: str, trigger: str, manual_candidate: Optional[Dict[str, Any]] = None) -> str:

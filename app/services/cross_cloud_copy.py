@@ -255,6 +255,18 @@ def _source_hash_cache_key(provider: Any, cookie: str, file_id: str) -> Tuple[st
     )
 
 
+def _scoped_media_hash_provider(provider: Any, cookie: str) -> str:
+    """生成持久化 media_hash_cache 的账号隔离 provider 键（provider:cookie_digest）。"""
+    provider_name = str(getattr(provider, "name", provider) or "").strip().lower()
+    raw_cookie = str(cookie or "").strip()
+    if not provider_name:
+        return ""
+    if not raw_cookie:
+        return provider_name
+    digest = hashlib.sha1(raw_cookie.encode("utf-8")).hexdigest()[:16]
+    return f"{provider_name}:{digest}"
+
+
 def _read_cached_source_hash(key: Tuple[str, str, str]) -> Optional[Dict[str, Any]]:
     now = time.monotonic()
     with _source_hash_cache_lock:
@@ -338,16 +350,24 @@ def resolve_source_hash(
         with_size = int(size)
     except (TypeError, ValueError):
         with_size = -1
+    scoped_provider = _scoped_media_hash_provider(provider, cookie)
+    hit_provider = ""
     if with_size > 0 and provider_name:
         try:
-            remembered = media_hash_cache.lookup_file_hash(provider_name, token, with_size)
+            remembered = media_hash_cache.lookup_file_hash(scoped_provider, token, with_size)
+            if remembered:
+                hit_provider = scoped_provider
+            elif scoped_provider != provider_name:
+                remembered = media_hash_cache.lookup_file_hash(provider_name, token, with_size)
+                if remembered:
+                    hit_provider = provider_name
         except Exception as exc:
             logger.warning("媒体哈希缓存查询异常（已忽略）：%s", exc)
             remembered = ""
         if remembered:
             logger.info(
                 "cross-cloud source hash hit media cache: %s file_id=%s size=%s sha1=%s",
-                provider_name,
+                hit_provider or provider_name,
                 token,
                 with_size,
                 remembered[:12],
@@ -358,6 +378,7 @@ def resolve_source_hash(
                 "name": "",
                 "md5": "",
                 "origin": "cache",
+                "cache_provider": hit_provider or scoped_provider,
             }
     getter = getattr(provider, "get_file_hash", None)
     if not callable(getter):
@@ -1698,6 +1719,8 @@ def copy_file_across_clouds(
         known_size = -1
     known_md5 = str(source_md5 or "").strip().lower()
     hash_name_hint = ""
+    source_hash_provider = _scoped_media_hash_provider(source_name, source_cookie)
+    hash_cache_provider = source_hash_provider
     hash_origin = "caller" if (known_sha1 and known_size > 0) else ""
     if not hash_origin:
         known_sha1, known_size, known_md5 = "", -1, ""
@@ -1713,6 +1736,7 @@ def copy_file_across_clouds(
                 hash_name_hint = str(probed.get("name", "") or "").strip()
                 # 哈希来自持久化备忘录时记成 cache：校验不一致就自愈（清缓存重算）
                 hash_origin = str(probed.get("origin", "") or "provider")
+                hash_cache_provider = str(probed.get("cache_provider", "") or source_hash_provider)
             else:
                 known_sha1, known_size = "", -1
 
@@ -1969,9 +1993,9 @@ def copy_file_across_clouds(
                     attempt_total,
                 )
 
-            # 成功路径才沉淀哈希：算出来的 sha1 + size 已经过上传侧确认（惰性路径
-            # 还经过下载校验），下次复制同一文件可以直接秒传，不必再下一遍。
-            _remember_hash_quietly(source_name, source_file_id, attempt_total, attempt_sha1)
+            # 成功路径才沉淀哈希：按账号域隔离写入 media_hash_cache（provider:cookie_digest），
+            # 既保留跨任务秒传复用，又杜绝切换同网盘账号后跨账号串用哈希。
+            _remember_hash_quietly(source_hash_provider, source_file_id, attempt_total, attempt_sha1)
             attempt_ok = True
             return CopyFileResult(
                 status=status,
@@ -2048,7 +2072,9 @@ def copy_file_across_clouds(
             # 说明源文件真的变了，静默换一份内容上传反而更危险。
             if hash_origin != "cache":
                 raise
-            _forget_hash_quietly(source_name, source_file_id)
+            _forget_hash_quietly(hash_cache_provider, source_file_id)
+            if hash_cache_provider != source_hash_provider:
+                _forget_hash_quietly(source_hash_provider, source_file_id)
             logger.warning(
                 "哈希缓存与源文件不一致，已清除并重新计算：provider=%s file_id=%s expected=%s actual=%s",
                 source_name,

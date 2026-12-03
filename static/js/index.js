@@ -262,6 +262,7 @@
             scraper: 0,
             monitor: 0,
             task: 0,
+            pro: 0,
             settings: 0,
             about: 0
         };
@@ -284,6 +285,7 @@
             scraper: false,
             monitor: false,
             task: false,
+            pro: false,
             settings: false,
             about: false
         };
@@ -294,6 +296,7 @@
             scraper: { title: '文件管理' },
             monitor: { title: '文件夹监控' },
             task: { title: '目录树同步' },
+            pro: { title: '旗舰增强工坊' },
             settings: { title: '参数配置' },
             about: { title: '关于与版本' }
         };

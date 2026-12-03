@@ -44,8 +44,11 @@ class SubscriptionRunsTest(unittest.TestCase):
         )
 
     def _finished_run(self, run_id="run-1", started=None, finished=None):
-        started = started or "2026-11-30T03:00:00"
-        finished = finished or "2026-11-30T03:05:00"
+        base_dt = datetime.now().replace(microsecond=0) - timedelta(hours=2)
+        started_dt = datetime.fromisoformat(started) if started else base_dt
+        finished_dt = datetime.fromisoformat(finished) if finished else (started_dt + timedelta(minutes=5))
+        started = started_dt.isoformat(timespec="seconds")
+        finished = finished_dt.isoformat(timespec="seconds")
         self._log(
             "━━━━━━━━━━【订阅开始 | 凡人修仙传 | 定时触发】━━━━━━━━━━",
             level="task-divider",
@@ -54,12 +57,12 @@ class SubscriptionRunsTest(unittest.TestCase):
             at=started,
             run_id=run_id,
         )
-        self._log("搜索完成 | 命中 3 条候选", stage="search", at="2026-11-30T03:01:00", run_id=run_id)
+        self._log("搜索完成 | 命中 3 条候选", stage="search", at=(started_dt + timedelta(minutes=1)).isoformat(timespec="seconds"), run_id=run_id)
         self._log(
             "导入成功 | S01E05 已入库",
             event="subscription.import.success",
             stage="import",
-            at="2026-11-30T03:02:00",
+            at=(started_dt + timedelta(minutes=2)).isoformat(timespec="seconds"),
             run_id=run_id,
         )
         self._log(
@@ -68,7 +71,7 @@ class SubscriptionRunsTest(unittest.TestCase):
             event="subscription.import.failed",
             stage="import",
             reason="import_failed",
-            at="2026-11-30T03:03:00",
+            at=(started_dt + timedelta(minutes=3)).isoformat(timespec="seconds"),
             run_id=run_id,
         )
         self._log(

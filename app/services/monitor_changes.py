@@ -56,6 +56,10 @@ _CHANGE_OPERATION_ALIASES = {
 }
 
 
+class _SyncGuardTrippedError(RuntimeError):
+    """增量监控净删除目录命中防误删熔断保护，需转入人工审核且不自动重试。"""
+
+
 def _nonnegative_int(value: Any) -> int:
     try:
         return max(0, int(float(str(value or 0).strip())))
@@ -1103,6 +1107,8 @@ def _remove_folder_path(
     task: Dict[str, Any],
     context: Dict[str, str],
     *,
+    cfg: Optional[Dict[str, Any]] = None,
+    guard_bulk_delete: bool = False,
     journal: Optional[Dict[str, Optional[bytes]]] = None,
 ) -> Dict[str, int]:
     task_name = str(task.get("name", "") or "")
@@ -1118,6 +1124,40 @@ def _remove_folder_path(
         (task_name, local_prefix, scope_like),
     )
     local_rel_paths = [str(row[0] or "") for row in cursor.fetchall() if str(row[0] or "")]
+    if guard_bulk_delete and local_rel_paths:
+        active_cfg = cfg if isinstance(cfg, dict) else {}
+        pro_suite_cfg = (
+            active_cfg.get("pro_suite")
+            if isinstance(active_cfg.get("pro_suite"), dict)
+            else {}
+        )
+        if pro_suite_cfg.get("sync_guard_enabled", True):
+            from .. import db as db_mod
+            from .sync_guard import get_global_sync_guard
+
+            total_row = cursor.execute(
+                "SELECT COUNT(*) FROM monitor_files WHERE task_name = ?",
+                (task_name,),
+            ).fetchone()
+            total_alive = max(int((total_row[0] if total_row else 0) or 0), len(local_rel_paths))
+            guard_path = os.path.join(
+                os.path.dirname(os.path.abspath(db_mod.DB_PATH)),
+                "sync_remove_guard.json",
+            )
+            m_guard = get_global_sync_guard(guard_path)
+            g_ratio = float(pro_suite_cfg.get("sync_guard_max_ratio") or 0.01)
+            g_min = max(1, int(pro_suite_cfg.get("sync_guard_min_count") or 20))
+            g_res = m_guard.evaluate_deletion_batch(
+                f"monitor_change:{task_name}",
+                total_alive_count=total_alive,
+                candidate_deletes=[{"id": p, "path": p} for p in local_rel_paths],
+                max_ratio=g_ratio,
+                min_trigger_count=g_min,
+            )
+            if not g_res.get("allowed", True):
+                raise _SyncGuardTrippedError(
+                    f"触发增量监控防误删熔断保护（待删 {len(local_rel_paths)} 条，事件 {g_res.get('event_id')}），已保留本地 STRM 与索引待人工审核"
+                )
     cursor.execute(
         """
         DELETE FROM monitor_files
@@ -1153,13 +1193,21 @@ def _remove_path(
     provider_path: str,
     is_dir: bool,
     *,
+    guard_bulk_delete: bool = False,
     journal: Optional[Dict[str, Optional[bytes]]] = None,
 ) -> Dict[str, int]:
     context = _task_path_context(cfg, task, provider_path)
     if not context:
         return {"deleted": 0}
     if is_dir:
-        return _remove_folder_path(conn, task, context, journal=journal)
+        return _remove_folder_path(
+            conn,
+            task,
+            context,
+            cfg=cfg,
+            guard_bulk_delete=guard_bulk_delete,
+            journal=journal,
+        )
     return _remove_file_path(conn, task, context, journal=journal)
 
 
@@ -1624,7 +1672,15 @@ async def _apply_precise_event(
     }
 
     if plan["remove_old"]:
-        removed = _remove_path(conn, cfg, task, old_path, is_dir, journal=journal)
+        removed = _remove_path(
+            conn,
+            cfg,
+            task,
+            old_path,
+            is_dir,
+            guard_bulk_delete=not bool(plan.get("add_new")),
+            journal=journal,
+        )
         stats["deleted"] += int(removed.get("deleted", 0) or 0)
 
     if plan["add_new"]:
@@ -1807,7 +1863,15 @@ async def _reconcile_event(
         _validate_event_outputs(conn, cfg, task, effective_plan)
 
     if remove_old:
-        removed = _remove_path(conn, cfg, task, old_path, is_dir, journal=journal)
+        removed = _remove_path(
+            conn,
+            cfg,
+            task,
+            old_path,
+            is_dir,
+            guard_bulk_delete=not bool(add_context),
+            journal=journal,
+        )
         stats["deleted"] += int(removed.get("deleted", 0) or 0)
 
     if add_context:
@@ -2037,6 +2101,34 @@ async def process_monitor_change_events(
                             "path": _dispatch_item_scope(event, stats),
                         }
                     )
+            except _SyncGuardTrippedError as exc:
+                conn.rollback()
+                restore_errors = _restore_strm_file_states(file_journal)
+                error_text = str(exc)
+                if restore_errors:
+                    error_text = f"{error_text}; STRM 回滚失败: {'; '.join(restore_errors)}"
+                conn.execute(
+                    """
+                    UPDATE monitor_change_events
+                    SET status = 'manual_required', last_error = ?, processor_revision = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        error_text[:1000],
+                        MONITOR_CHANGE_HANDLER_REVISION,
+                        now_text(),
+                        event_id,
+                    ),
+                )
+                conn.commit()
+                result["manual_required"] += 1
+                result["errors"].append(
+                    {
+                        "event_id": event_id,
+                        "error": error_text,
+                        "retryable": False,
+                    }
+                )
             except Exception as exc:
                 conn.rollback()
                 restore_errors = _restore_strm_file_states(file_journal)

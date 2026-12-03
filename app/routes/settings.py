@@ -65,10 +65,25 @@ async def get_version_endpoint(request: Request) -> Dict[str, Any]:
 
 
 @router.post("/save_settings")
-async def save_settings_endpoint(request: Request) -> Dict[str, Any]:
-    incoming = await request.json()
-    incoming_payload = incoming if isinstance(incoming, dict) else {}
+async def save_settings_endpoint(request: Request) -> Response:
+    try:
+        incoming = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "设置载荷 JSON 格式错误"})
+    if not isinstance(incoming, dict):
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "设置载荷必须为 JSON 对象"})
+    incoming_payload = incoming
     current_cfg = get_config()
+    submitted_pw = str(incoming_payload.get("password") or "").strip()
+    if is_default_or_bootstrap_password(current_cfg):
+        if not submitted_pw or submitted_pw == "admin123" or len(submitted_pw) < 8:
+            return JSONResponse(
+                status_code=403,
+                content={"ok": False, "msg": "首次部署或仍使用默认密码，请先设置至少 8 位的新管理员密码后再保存其他配置"},
+            )
+    elif submitted_pw and (submitted_pw == "admin123" or len(submitted_pw) < 8):
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "新密码长度至少 8 位且不能为默认弱密码"})
+
     merged_cfg = merge_settings_preserve_sensitive(current_cfg, incoming_payload)
     raw_monitor_tasks = incoming_payload.get("monitor_tasks")
     raw_subscription_tasks = incoming_payload.get("subscription_tasks")
@@ -79,17 +94,28 @@ async def save_settings_endpoint(request: Request) -> Dict[str, Any]:
     merged_cfg["monitor_tasks"] = [
         normalize_task(task) for task in monitor_tasks_payload
     ]
-    # 和 /monitor/save 同一套收口：任务类型不可改，漏传内置接收夹时沿用当前配置。
+    # 和 /monitor/save 同一套收口：任务类型不可改，漏传内置接收夹时沿用当前配置，且统一拦截输出目录冲突。
     merged_cfg["monitor_tasks"] = finalize_monitor_tasks_for_save(
         current_cfg.get("monitor_tasks", []) or [],
         merged_cfg["monitor_tasks"],
     )
+    monitor_conflicts = find_monitor_output_conflicts(merged_cfg["monitor_tasks"])
+    if monitor_conflicts:
+        return JSONResponse(status_code=400, content={"ok": False, "msg": monitor_conflicts[0]})
     merged_cfg["subscription_tasks"] = [
         normalize_subscription_task(task)
         for task in subscription_tasks_payload
     ]
     save_config(merged_cfg)
     saved_cfg = get_config()
+    if submitted_pw:
+        request.session["auth_ver"] = int(saved_cfg.get("auth_session_version", 1) or 1)
+        try:
+            boot_file = os.path.join(os.path.dirname(DB_PATH), "initial_admin_password.txt")
+            if os.path.isfile(boot_file):
+                os.remove(boot_file)
+        except OSError:
+            pass
     for provider_name in get_enabled_cookie_health_providers(saved_cfg):
         p = _get_provider_or_none(provider_name)
         if p and p.is_configured(saved_cfg):

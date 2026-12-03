@@ -1,12 +1,13 @@
 import copy
 import json
 import os
+import shutil
 import threading
 from typing import Any, Callable, Dict, Optional
 
 
 class JsonConfigStore:
-    """Thread-safe JSON config store with mtime-based in-memory cache."""
+    """Thread-safe JSON config store with atomic write, backup recovery, and mtime cache (P2-05)."""
 
     def __init__(
         self,
@@ -25,11 +26,17 @@ class JsonConfigStore:
         self._cache_value: Optional[Dict[str, Any]] = None
         self._cache_mtime_ns: int = -1
 
+    @property
+    def _backup_path(self) -> str:
+        return f"{self._path}.bak"
+
     def _clone(self, value: Dict[str, Any]) -> Dict[str, Any]:
         return copy.deepcopy(value)
 
     def _ensure_parent(self) -> None:
-        os.makedirs(os.path.dirname(self._path), exist_ok=True)
+        parent = os.path.dirname(os.path.abspath(self._path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
 
     def _get_mtime_ns(self) -> int:
         try:
@@ -39,20 +46,66 @@ class JsonConfigStore:
 
     def _write_file(self, payload: Dict[str, Any]) -> None:
         self._ensure_parent()
-        with open(self._path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
+        serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+        tmp_path = f"{self._path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                f.write(serialized)
+                f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except OSError:
+                    pass
+            # 替换前保留最后一份有效配置的 .bak 备份
+            if os.path.isfile(self._path):
+                try:
+                    with open(self._path, "r", encoding="utf-8") as prev_f:
+                        json.load(prev_f)
+                    bak_tmp = f"{self._backup_path}.{os.getpid()}.{threading.get_ident()}.tmp"
+                    shutil.copyfile(self._path, bak_tmp)
+                    os.replace(bak_tmp, self._backup_path)
+                except Exception:
+                    pass
+            os.replace(tmp_path, self._path)
+        except Exception:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
+            raise
 
     def _ensure_exists(self) -> None:
         if os.path.exists(self._path):
             return
+        if os.path.isfile(self._backup_path):
+            try:
+                with open(self._backup_path, "r", encoding="utf-8") as bf:
+                    raw = json.load(bf)
+                if isinstance(raw, dict):
+                    self._write_file(self._normalize(raw))
+                    return
+            except Exception:
+                pass
         payload = self._normalize(self._default_factory())
         self._write_file(payload)
         if self._post_save:
             self._post_save(payload)
 
     def _load_file(self) -> Dict[str, Any]:
-        with open(self._path, "r", encoding="utf-8") as f:
-            raw = json.load(f)
+        try:
+            with open(self._path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+        except json.JSONDecodeError:
+            if os.path.isfile(self._backup_path):
+                with open(self._backup_path, "r", encoding="utf-8") as bf:
+                    raw = json.load(bf)
+                recovered = self._normalize(raw if isinstance(raw, dict) else {})
+                self._write_file(recovered)
+                if self._post_load:
+                    self._post_load(recovered)
+                return recovered
+            raise
         payload = raw if isinstance(raw, dict) else {}
         normalized = self._normalize(payload)
         if self._post_load:
@@ -73,6 +126,21 @@ class JsonConfigStore:
     def save(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         normalized = self._normalize(payload if isinstance(payload, dict) else {})
         with self._lock:
+            self._write_file(normalized)
+            if self._post_save:
+                self._post_save(normalized)
+            self._cache_value = normalized
+            self._cache_mtime_ns = self._get_mtime_ns()
+            return self._clone(normalized)
+
+    def update(self, mutator: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]) -> Dict[str, Any]:
+        """原子读改写事务：在同一把锁内完成读取、变更与原子落盘，避免跨调用覆盖。"""
+        with self._lock:
+            self._ensure_exists()
+            current = self._clone(self._load_file())
+            updated = mutator(current)
+            target = updated if isinstance(updated, dict) else current
+            normalized = self._normalize(target)
             self._write_file(normalized)
             if self._post_save:
                 self._post_save(normalized)

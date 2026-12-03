@@ -21,6 +21,7 @@ export const TAB_MODULE_IMPORT_PATHS = Object.freeze({
     scraper: withTabModuleImportQuery('/static/js/modules/tabs/scraper.js'),
     monitor: withTabModuleImportQuery('/static/js/modules/tabs/monitor.js'),
     task: withTabModuleImportQuery('/static/js/modules/tabs/task.js'),
+    pro: withTabModuleImportQuery('/static/js/modules/tabs/pro.js'),
     settings: withTabModuleImportQuery('/static/js/modules/tabs/settings.js'),
     about: withTabModuleImportQuery('/static/js/modules/tabs/about.js'),
 });

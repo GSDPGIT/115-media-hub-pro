@@ -127,9 +127,16 @@
 ### 登录与页面外壳
 - **用途**：登录鉴权、页面外壳与油猴脚本分发。
 - **入口**：`/login`、`/logout`、`/`；`/userscript/magnet-helper.user.js`。
-- **会做**：会话鉴权（未登录跳登录页）、渲染单页外壳并内联各页面模板、SSE 状态推送（`/events`、`/status-summary`）。
+- **会做**：会话鉴权（未登录跳登录页，启用 TOTP 2FA 时强制校验 6 位动态口令）、渲染单页外壳并内联各页面模板、SSE 状态推送（`/events`、`/status-summary`）。
 - **不会做**：不承载业务逻辑；业务接口都在各自路由模块。
 - **相关代码**：`app/routes/pages.py`、`app/routes/events.py`
+
+### 旗舰增强工坊（pro-suite）
+- **用途**：原生集成全套高阶影音与安全运维能力（封面大师、多 Emby 安全 302 反代与副号复制秒播、跨目录权重洗版、目录树防误删熔断、115 分享免转存秒生 STRM、二级分类策略、TG 剧照海报通知、115 生活事件流监听与双因素 2FA）。
+- **入口**：页面「旗舰增强」；受保护接口 `/api/pro/*`；公共播放与通知网关 `/emby302/*`、`/api/pro/share-strm/play/*`、`/api/pro/webhook/emby`。
+- **会做**：合成 5 种风格 1920x1080 媒体库封面并直推 Emby；拦截 `/Connect/Exchange` 越权、注入 `no-referrer`、动态剥离 `htmlvideoplayer/plugin.js` 字幕跨域限制、按 `(pickcode, UA)` 缓存 302 直链并支持副号 `/temp_play` 复制秒播与定时回收；按多维画质权重扫描重复版本；对目录树单次删除超阈值批次自动熔断挂起待审；免转存递归快照生成分享 `.strm`；解析 `category.yaml` 二级分类规则；合成 1280x720 剧照通知卡片推送到 Telegram 并支持 PanSou/Prowlarr/Nullbr 并发搜片；提供 `.strm` 前缀批改、115 生活事件拉取、HDHive 签到与 RFC 6238 TOTP 双因素认证。
+- **不会做**：未经人工确认不会物理删除网盘原片（洗版扫描默认只读输出方案，目录树超阈值删除默认挂起拦截）；不在配置查询接口明文回传敏感 Token / Cookie / 2FA 密钥。
+- **相关代码**：`app/routes/pro_features.py`、`app/routes/pro_ultimate.py`、`app/services/poster_master.py`、`app/services/emby_302_proxy.py`、`app/services/weighted_washing.py`、`app/services/sync_guard.py`、`app/services/share_strm.py`、`app/services/category_policy.py`、`app/services/tg_poster_bot.py`、`app/services/pro_toolbox.py`、`app/services/pan115_intel_hub.py`、`app/services/strm_mediainfo.py`、`app/services/subtitle_engine.py`、`app/services/danmu_gateway.py`、`app/services/poster_overlay.py`、`app/services/emby_enhancer.py`、`app/services/cloud_healer.py`；页面 `templates/partials/pages/pro_suite.html`、`static/js/modules/tabs/pro.js`
 
 ## 二、代码索引（文件 → 职责）
 
@@ -150,6 +157,9 @@
 | `app/routes/events.py` | SSE 状态推送 `/events` 与 `/status-summary` |
 | `app/routes/cross_copy.py` | 跨盘复制：源×目标能力矩阵、任务增查、取消 / 暂停 / 继续 / 重试、清除记录（批量 + 单条） |
 | `app/routes/servarr.py` | Radarr/Sonarr v3 兼容层（Seerr 点播对接）：静态系统信息、电影/剧集查询与点播增删，X-Api-Key 鉴权，转订阅任务 |
+| `app/routes/emby_bridge.py` | Emby 兼容桥接口层（转发 Seerr 判重与全库代翻页请求） |
+| `app/routes/pro_features.py` | 旗舰增强工坊基础接口（`/api/pro/*`）及多 Emby 302 反代、分享秒播、Webhook 公共网关 |
+| `app/routes/pro_ultimate.py` | 全网对标 11 大王牌能力接口：115 无感频道情报库、256KB 秒开预提取、AI 字幕、全网弹幕、海报角标、智能合集、多版合并、片头跳过、五盘矩阵、冷片诊断、死链自愈与观影大屏 |
 
 ### 服务（业务逻辑层）`app/services/`
 
@@ -188,6 +198,23 @@
 | `app/services/subscription_cross_copy_progress.py` | 订阅补源「回写进度」定时器：捞 `progress_state='pending'` 且已过防抖窗口（30 秒）的任务 → 按订阅任务名成组 → 从落地文件名解析集数（复用订阅侧识别器）→ 一次写回 `subscription_task_state` 的 `last_episode`（与已有进度取 max，不后退）/ `matched_resource_title` / `last_success_at` / detail / stats。补源是旁路，没有它界面「最近命中 / 追更进度」会停在同盘导入的旧值；订阅任务正在跑时放回 `pending` 等下一轮。**写回后再发一条「订阅更新成功」**（`push_cross_copy_subscription_notification`，两个开关都开才发），所以补 5 集只收到 1 条汇总而不是 5 条搬运消息。攒批两道闸（`collect_notify_batch`）：该任务还有 pending/running 补源任务就先不发（跨盘一集几分钟、全局并发 2，兄弟任务不会同时完成）；发时按 `stats.cross_copy_notified_at` + `cross_copy_notified_job_id` 复合游标把上次通知之后完成的全部任务聚合起来（只用 id 会漏掉「重试后 id 不变、完成时间变晚」的那种）；游标缺失时只回溯 24 小时，不补发历史。通知失败不影响已写回的进度 |
 | `app/services/subscription_cross_copy.py` | 订阅跨盘补源：夸克分享候选 → 转存夸克中转目录 → 注册复制任务（save_first + 去重）；**落点直接复用订阅导入的目录函数**（`core.build_subscription_movie_savepath` / `build_subscription_tv_savepath`，见 `_cross_copy_target_savepath`），不在这里另拼字符串；`split_cross_copy_sources` 负责区分「已接通/未接通」的源网盘，供主链路写跳过日志；**转存前先扫分享，只转存缺的集**（`_scan_share_media_files` + `_dedupe_episode_files`，2026-10-22；无缺集时一次转存都不发、连中转目录都不建，扫不动才退回整包）；**转存后必须等夸克异步任务落地再列目录**（`provider.wait_share_save`，save 只返回 task_id，2026-10-22 真机排查）；**按集筛缺覆盖「整季文件夹」和「散文件」两条路**（`_expand_staged_folder_media_files` + `_select_missing_episode_files`，判缺优先用 `existing_episodes` 集集合——能识别中间缺集，不传才退回比 `last_episode`；同一轮内按集去重，认不出集数的文件不复制）；`cleanup_staging_empty_folders` 在每轮注册后清中转目录的空文件夹（DFS 倒序、只删确认为空的、任务根与 `cid=="0"` 受保护）；由 `run_subscription_task` 主链路调用，夸克源候选由 `subscription.find_subscription_cross_copy_candidates` 搜出 |
 
+| `app/services/poster_master.py` | 封面大师：5 种风格 1920x1080 媒体库高清封面 Pillow 合成与 Emby 主图一键替换 |
+| `app/services/emby_302_proxy.py` | 多 Emby 安全 302 反代网关、字幕跨域补丁、`(pickcode, UA)` LRU 缓存及副号 `/temp_play` 复制秒播生命周期管理 |
+| `app/services/weighted_washing.py` | 多策略画质权重评分、跨目录 TMDB 电影/单集查重洗版规划与自底向上空目录识别 |
+| `app/services/sync_guard.py` | 目录树增量同步防误删熔断器（超安全比例挂起拦截、审批放行与取消） |
+| `app/services/share_strm.py` | 115 分享链接免转存递归快照爬取生成 `.strm` 及动态分享单文件 302 直链解析 |
+| `app/services/category_policy.py` | 兼容 `category.yaml` 语法的多条件二级智能分类引擎与中文防错分兜底 |
+| `app/services/tg_poster_bot.py` | Emby Webhook 1280x720 剧照卡片渲染、安全 HTML 转义 Telegram 推送及 PanSou/Prowlarr/Nullbr 并发搜片 |
+| `app/services/pro_toolbox.py` | 115 生活事件流轮询、`.strm` 前缀批量替换、HDHive 自动签到与 RFC 6238 TOTP 双因素认证 |
+| `app/services/pan115_intel_hub.py` | 无感云端 115 频道情报库：18+ 公共 TG 频道游标增量抓取、广告剥离净化、混合穿透搜索、`share/snap` 实时验活与一键转存 |
+| `app/services/strm_mediainfo.py` | 神医级 STRM 256KB Range 头媒体信息纯 Python 解析（MKV/MP4 编码、分辨率、杜比视界/HDR、音轨、内封中字）与 Emby 起播预热 |
+| `app/services/subtitle_engine.py` | 全库缺中字巡检、Assrt 在线字幕搜索、OpenAI 兼容大模型上下文双语字幕精翻与毫秒级时间轴校准 |
+| `app/services/danmu_gateway.py` | 弹弹Play 全网弹幕聚合（B站+爱优腾+巴哈姆特）、Bilibili 标准 `.xml` 转换与 Emby Web 弹幕/外置播放器注入 |
+| `app/services/poster_overlay.py` | Kometa 单影片海报评分/4K杜比/中字角标无损合成（自动原图备份与一键还原）及 Emby BoxSet 智能合集自动编排 |
+| `app/services/emby_enhancer.py` | 同片多版本自动合并、TheIntroDB 片头跳过查询、客户端 UA 白名单与并发防盗刷流控锁、Tautulli 家庭观影健康大屏 |
+| `app/services/cloud_healer.py` | 五大网盘全向搜源矩阵、超期未看冷片分层诊断及 STRM 死链和谐巡检与自动换源补档自愈 |
+| `app/services/emby_bridge.py` | Emby 兼容桥协议翻译与全库分页聚合服务 |
+
 ### 网盘与外部 provider `app/providers/`
 
 | 文件 | 职责 |
@@ -219,6 +246,7 @@
 | `templates/partials/pages/scraper.html` | 文件管理（含「扫描监控」按钮） |
 | `templates/partials/pages/monitor_about.html` | 文件夹监控 + 关于（含「支持这个项目」赞赏区块，二维码图片放 `static/img/sponsor-wechat.jpg`、可选的 `sponsor-alipay.jpg`；文件名必须全小写，模板会先试 `.jpg` 再退回 `.png`） |
 | `templates/partials/pages/task.html` | 目录树同步 |
+| `templates/partials/pages/pro_suite.html` | 旗舰增强工坊 |
 | `templates/partials/pages/settings.html` | 参数配置 |
 
 页面外壳（导航、主题）在 `templates/index.html`，登录页在 `templates/login.html`。

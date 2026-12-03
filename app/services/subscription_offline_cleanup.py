@@ -2,7 +2,7 @@ import asyncio
 import logging
 import os
 import time
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ..core import (
     get_config,
@@ -36,27 +36,43 @@ def _collect_staging_tree(
     cookie: str,
     task_cid: str,
     root_parent_cid: str = "",
+    running_folder_ids: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     files: List[Dict[str, Any]] = []
     dirs: List[Dict[str, Any]] = []
     junk_ids: List[str] = []
+    unreadable_cids: Set[str] = set()
+    protected_cids: Set[str] = set()
+    active_run_ids = set(running_folder_ids or ())
     scanned_dirs = 0
     scanned_entries = 0
     truncated = False
-    pending: List[Tuple[str, str, str]] = [("", str(task_cid or "").strip() or "0", str(root_parent_cid or "").strip() or "")]
+    read_failed = False
+    pending: List[Tuple[str, str, str, bool]] = [
+        ("", str(task_cid or "").strip() or "0", str(root_parent_cid or "").strip() or "", False)
+    ]
     while pending and scanned_dirs < SUBSCRIPTION_OFFLINE_SCAN_MAX_DIRS:
-        rel, cid, parent_cid = pending.pop(0)
+        rel, cid, parent_cid, inherited_protected = pending.pop(0)
+        is_protected = bool(inherited_protected or (cid in active_run_ids))
+        if is_protected:
+            protected_cids.add(cid)
         try:
             entries = provider.list_entries(cookie, cid)
         except Exception as exc:
+            read_failed = True
+            unreadable_cids.add(cid)
+            if parent_cid:
+                unreadable_cids.add(parent_cid)
+            dirs.append({"rel": rel, "cid": cid, "parent_cid": parent_cid, "unreadable": True, "protected": is_protected})
             logger.warning("订阅中转清理读取目录失败（%s）：%s", rel or "/", exc)
             continue
         scanned_dirs += 1
-        dirs.append({"rel": rel, "cid": cid, "parent_cid": parent_cid})
+        dirs.append({"rel": rel, "cid": cid, "parent_cid": parent_cid, "unreadable": False, "protected": is_protected})
         for entry in entries if isinstance(entries, list) else []:
             scanned_entries += 1
             if scanned_entries > SUBSCRIPTION_OFFLINE_SCAN_MAX_ENTRIES:
                 truncated = True
+                unreadable_cids.add(cid)
                 break
             if not isinstance(entry, dict):
                 continue
@@ -66,7 +82,23 @@ def _collect_staging_tree(
                 continue
             child_rel = join_relative_path(rel, name)
             if bool(entry.get("is_dir", False)):
-                pending.append((child_rel, entry_id, cid))
+                child_prot = bool(is_protected or (entry_id in active_run_ids))
+                if child_prot:
+                    protected_cids.add(entry_id)
+                pending.append((child_rel, entry_id, cid, child_prot))
+                continue
+            if is_protected:
+                # 受活跃离线任务保护的子树：文件保留，绝不删
+                files.append(
+                    {
+                        "id": entry_id,
+                        "rel": child_rel,
+                        "parent_cid": cid,
+                        "size": max(0, int(entry.get("size", 0) or 0)),
+                        "modified_at": str(entry.get("modified_at", "") or "").strip(),
+                        "protected": True,
+                    }
+                )
                 continue
             if _is_subscription_offline_junk_file(child_rel):
                 junk_ids.append(entry_id)
@@ -78,10 +110,17 @@ def _collect_staging_tree(
                     "parent_cid": cid,
                     "size": max(0, int(entry.get("size", 0) or 0)),
                     "modified_at": str(entry.get("modified_at", "") or "").strip(),
+                    "protected": False,
                 }
             )
         if truncated:
             break
+    # P1-08：若触达目录数上限后队列里仍有未展开的子目录，必须标记 truncated=True
+    if pending:
+        truncated = True
+        for _rel, _cid, p_cid, _prot in pending:
+            if p_cid:
+                unreadable_cids.add(p_cid)
     return {
         "files": files,
         "dirs": dirs,
@@ -89,6 +128,9 @@ def _collect_staging_tree(
         "scanned_dirs": scanned_dirs,
         "scanned_entries": scanned_entries,
         "truncated": truncated,
+        "read_failed": read_failed,
+        "unreadable_cids": unreadable_cids,
+        "protected_cids": protected_cids,
     }
 
 
@@ -99,6 +141,7 @@ async def _clean_one_staging_task(
     root_parent_cid: str,
     *,
     has_running_task: bool = False,
+    running_folder_ids: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     stats: Dict[str, Any] = {
         "junk_deleted": 0,
@@ -106,6 +149,8 @@ async def _clean_one_staging_task(
         "empty_dirs_deleted": 0,
         "kept_files": 0,
         "skipped_running": False,
+        "truncated": False,
+        "read_failed": False,
     }
     if has_running_task:
         stats["skipped_running"] = True
@@ -116,7 +161,10 @@ async def _clean_one_staging_task(
         cookie,
         task_cid,
         root_parent_cid,
+        running_folder_ids,
     )
+    stats["truncated"] = bool(tree.get("truncated", False))
+    stats["read_failed"] = bool(tree.get("read_failed", False))
 
     if tree["junk_ids"]:
         await asyncio.to_thread(provider.delete_entries, cookie, tree["junk_ids"], task_cid)
@@ -125,7 +173,8 @@ async def _clean_one_staging_task(
     expired_ids = {
         str(entry.get("id", "") or "").strip()
         for entry in tree["files"]
-        if _subscription_offline_file_older_than(entry, SUBSCRIPTION_OFFLINE_RETENTION_DAYS)
+        if not entry.get("protected")
+        and _subscription_offline_file_older_than(entry, SUBSCRIPTION_OFFLINE_RETENTION_DAYS)
     }
     if expired_ids:
         await asyncio.to_thread(provider.delete_entries, cookie, sorted(expired_ids), task_cid)
@@ -137,7 +186,14 @@ async def _clean_one_staging_task(
     ]
     stats["kept_files"] = len(remaining_files)
 
+    # P1-08：树不完整（截断或子目录读取失败）时禁止任何空目录推断删除
+    if tree.get("truncated") or tree.get("read_failed"):
+        stats["empty_dir_deletion_skipped"] = "incomplete_tree"
+        return stats
+
     if tree["dirs"]:
+        confirmed_deleted_ids: Set[str] = set(tree["junk_ids"]) | set(expired_ids)
+        protected_set: Set[str] = set(tree.get("protected_cids") or ()) | set(tree.get("unreadable_cids") or ())
         file_dirs = {str(entry.get("parent_cid", "") or "").strip() for entry in remaining_files}
         depth_by_cid: Dict[str, int] = {}
         for dir_entry in tree["dirs"]:
@@ -152,21 +208,48 @@ async def _clean_one_staging_task(
         )
         for dir_entry in ordered_dirs:
             dir_cid = str(dir_entry.get("cid", "") or "").strip()
-            if dir_cid in file_dirs or dir_cid in descendant_has_files:
-                descendant_has_files.add(str(dir_entry.get("parent_cid", "") or "").strip())
-        deletable_dirs = [
-            dir_entry
-            for dir_entry in ordered_dirs
-            if str(dir_entry.get("cid", "") or "").strip() not in file_dirs
-            and str(dir_entry.get("cid", "") or "").strip() not in descendant_has_files
-        ]
-        for dir_entry in deletable_dirs:
-            dir_cid = str(dir_entry.get("cid", "") or "").strip()
-            parent_cid = str(dir_entry.get("parent_cid", "") or task_cid).strip() or task_cid
+            parent_cid = str(dir_entry.get("parent_cid", "") or "").strip()
+            if (
+                dir_cid in file_dirs
+                or dir_cid in descendant_has_files
+                or dir_cid in protected_set
+                or dir_entry.get("unreadable")
+                or dir_entry.get("protected")
+            ):
+                descendant_has_files.add(dir_cid)
+                if parent_cid:
+                    descendant_has_files.add(parent_cid)
+                continue
+
+            # 删前实时复核远端目录确为空（排除本轮已确认删掉的条目，防止新增文件或漏见后代被误删）
             try:
-                await asyncio.to_thread(provider.delete_entries, cookie, [dir_cid], parent_cid)
+                live_children = await asyncio.to_thread(provider.list_entries, cookie, dir_cid)
+            except Exception:
+                descendant_has_files.add(dir_cid)
+                if parent_cid:
+                    descendant_has_files.add(parent_cid)
+                continue
+            if isinstance(live_children, list):
+                remaining_live = [
+                    ch for ch in live_children
+                    if isinstance(ch, dict) and str(ch.get("id", "") or "").strip() not in confirmed_deleted_ids
+                ]
+                if remaining_live:
+                    descendant_has_files.add(dir_cid)
+                    if parent_cid:
+                        descendant_has_files.add(parent_cid)
+                    continue
+
+            del_parent = parent_cid or task_cid
+            try:
+                await asyncio.to_thread(provider.delete_entries, cookie, [dir_cid], del_parent)
+                confirmed_deleted_ids.add(dir_cid)
                 stats["empty_dirs_deleted"] += 1
             except Exception as exc:
+                # 子目录删除失败，将其祖先也标为非空，防止父目录被连锁删除
+                descendant_has_files.add(dir_cid)
+                if parent_cid:
+                    descendant_has_files.add(parent_cid)
                 logger.warning(
                     "订阅中转清理空目录失败（%s）：%s",
                     str(dir_entry.get("rel", "") or ""),
@@ -197,6 +280,7 @@ async def run_subscription_offline_staging_cleanup_once() -> Dict[str, Any]:
     try:
         page_count = 1
         page = 1
+        offline_truncated = False
         while page <= page_count and page <= RESOURCE_OFFLINE_POLL_MAX_PAGES:
             query_result = await asyncio.wait_for(
                 asyncio.to_thread(provider.query_offline_tasks, cookie, page),
@@ -204,7 +288,11 @@ async def run_subscription_offline_staging_cleanup_once() -> Dict[str, Any]:
             )
             query_result = query_result if isinstance(query_result, dict) else {}
             raw_tasks = query_result.get("tasks") or []
-            page_count = max(1, min(20, int(query_result.get("page_count", page_count) or 1)))
+            raw_page_count = max(1, int(query_result.get("page_count", page_count) or 1))
+            if raw_page_count > RESOURCE_OFFLINE_POLL_MAX_PAGES:
+                offline_truncated = True
+                break
+            page_count = raw_page_count
             for raw_task in raw_tasks:
                 if not isinstance(raw_task, dict):
                     continue
@@ -215,8 +303,13 @@ async def run_subscription_offline_staging_cleanup_once() -> Dict[str, Any]:
                 if wp_path_id:
                     running_folder_ids.add(wp_path_id)
             page += 1
+        if offline_truncated:
+            logger.warning("订阅中转清理离线任务页数超出轮询上限，状态不完整，本轮跳过清理")
+            return {"skipped": "offline_status_incomplete"}
     except Exception as exc:
-        logger.warning("订阅中转清理读取离线任务状态失败，按无运行任务处理：%s", exc)
+        # P1-08：查不到离线任务状态时严禁按「无运行任务」继续删除！
+        logger.warning("订阅中转清理读取离线任务状态失败，本轮跳过清理以防误删：%s", exc)
+        return {"skipped": "offline_status_unavailable"}
 
     entries = await asyncio.to_thread(provider.list_entries, cookie, root_cid)
     stats: Dict[str, Any] = {
@@ -240,6 +333,7 @@ async def run_subscription_offline_staging_cleanup_once() -> Dict[str, Any]:
             task_cid,
             root_cid,
             has_running_task=task_cid in running_folder_ids,
+            running_folder_ids=running_folder_ids,
         )
         for key in ("junk_deleted", "expired_deleted", "empty_dirs_deleted", "kept_files"):
             stats[key] += int(task_result.get(key, 0) or 0)

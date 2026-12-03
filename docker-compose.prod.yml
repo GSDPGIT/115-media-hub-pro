@@ -1,0 +1,83 @@
+# 生产环境安全加固部署模板（最小权限 + 只读根文件系统 + 可选 Caddy 自动 TLS 反代）
+# 使用方式：
+#   1. cp .env.example .env && 编辑 .env（设置 MH_DOMAIN / 卷路径 / 时区）
+#   2. 仅启动本机回环版（已有 Nginx/Caddy/Traefik 反代时）：
+#        docker compose -f docker-compose.prod.yml up -d
+#   3. 连同内置 Caddy 自动 HTTPS 反向代理一起启动：
+#        docker compose -f docker-compose.prod.yml --profile tls-proxy up -d
+#
+# 注意：
+#   - 应用镜像内已固定使用非 root 用户 appuser (UID/GID 10001) 运行，请确保宿主机挂载目录归属 10001:10001。
+#   - 首次启动会自动生成高强度随机管理员密码并写入 ${MH_CONFIG_DIR}/initial_admin_password.txt，首次登录强制改密。
+
+services:
+  115-media-hub:
+    build: .
+    image: ${MH_IMAGE:-115-media-hub-pro:0.17.0}
+    container_name: ${MH_CONTAINER_NAME:-115-media-hub}
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    volumes:
+      - ${MH_CONFIG_DIR:-./data/config}:/app/config
+      - ${MH_STRM_DIR:-./data/strm}:/app/strm
+      - ${MH_LOGS_DIR:-./data/logs}:/app/logs
+      - ${MH_STORAGE_DIR:-./data/storage}:/app/storage
+    ports:
+      # 生产环境默认只绑定本机回环，通过 TLS 反向代理对外提供 HTTPS 访问
+      - "${MH_BIND_HOST:-127.0.0.1}:${MH_PORT:-18080}:18080"
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - SESSION_HTTPS_ONLY=${SESSION_HTTPS_ONLY:-1}
+      - UVICORN_ACCESS_LOG=${UVICORN_ACCESS_LOG:-0}
+    mem_limit: ${MH_MEM_LIMIT:-1536m}
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    networks:
+      - mh_internal
+
+  caddy:
+    image: caddy:2.9-alpine
+    container_name: ${MH_CONTAINER_NAME:-115-media-hub}-caddy
+    profiles: ["tls-proxy"]
+    restart: unless-stopped
+    depends_on:
+      115-media-hub:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    command:
+      - caddy
+      - reverse-proxy
+      - --from
+      - "${MH_DOMAIN:-media.example.com}"
+      - --to
+      - "http://115-media-hub:18080"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - mh_internal
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  mh_internal:
+    driver: bridge

@@ -3675,86 +3675,109 @@ async def run_subscription_task(
     task_name: str,
     trigger: str = "manual",
     manual_candidate: Optional[Dict[str, Any]] = None,
+    _claimed: bool = False,
 ) -> None:
-    cfg = get_config()
-    task = _load_subscription_task(cfg, task_name)
-    if not task:
-        await write_subscription_log(f"任务不存在: {task_name}", "error")
-        return
-    config_error = validate_subscription_runtime_config(cfg, task)
-    if config_error:
-        await write_subscription_log(f"任务配置错误: {config_error}", "error")
-        upsert_subscription_task_state(task_name, status="failed", detail=config_error, last_error=config_error)
-        update_subscription_summary("任务失败", config_error)
-        return
-    provider = normalize_subscription_provider(task.get("provider", "115"), fallback="115")
-    provider_meta = _get_provider_or_none(provider)
-    provider_link_type = str(getattr(provider_meta, "link_type", "") or "").strip() or ("quark" if provider == "quark" else "115share")
-    provider_label = str(getattr(provider_meta, "label", "") or provider).strip()
-    subscription_run_id = _build_subscription_run_id(task_name)
-    # 批次收口刷新改为固定内置策略，不再由设置项切换。
-    batch_refresh_enabled = provider == "115"
+    if not _claimed:
+        with subscription_queue_lock:
+            if subscription_status["running"]:
+                return
+            subscription_status["running"] = True
+            subscription_status["current_task"] = task_name
 
-    if subscription_status["running"]:
-        return
+    async def _release_and_advance_early() -> None:
+        with subscription_queue_lock:
+            subscription_status["running"] = False
+            subscription_status["current_task"] = ""
+            subscription_control["cancel"] = False
+        schedule_ui_state_push(0)
+        try:
+            await start_next_subscription_job()
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).error("早退后启动下一个订阅任务失败: %s", exc, exc_info=True)
 
-    ensure_db()
-    recovered_jobs = {
-        "checked": 0,
-        "stale": 0,
-        "recovered": 0,
-        "triggered_groups": 0,
-        "triggered_jobs": 0,
-        "skipped_no_monitor": 0,
-        "skipped_missing_monitor": 0,
-    }
-    if batch_refresh_enabled:
-        recovered_jobs = _recover_subscription_submitted_jobs(limit=160)
-        if int(recovered_jobs.get("recovered", 0) or 0) > 0:
-            await write_subscription_log(
-                (
-                    f"已自动收口历史待刷新任务 {int(recovered_jobs.get('recovered', 0) or 0)} 条："
-                    f"触发监控 {int(recovered_jobs.get('triggered_groups', 0) or 0)} 组 / "
-                    f"跳过（未纳入监控）{int(recovered_jobs.get('skipped_no_monitor', 0) or 0)} 条 / "
-                    f"跳过（监控任务不存在）{int(recovered_jobs.get('skipped_missing_monitor', 0) or 0)} 条"
-                ),
-                "info",
-            )
-    subscription_status["running"] = True
-    subscription_status["current_task"] = task_name
-    subscription_control["cancel"] = False
-    subscription_last_run[task_name] = time.time()
-    update_subscription_summary("准备执行", f"{task_name} ({trigger})")
-    schedule_ui_state_push(0)
-    run_started_at = now_text()
-    scan_runtime_settings = normalize_subscription_scan_settings(task, provider)
-    upsert_subscription_task_state(
-        task_name,
-        media_type=task.get("media_type", "movie"),
-        status="running",
-        progress=5,
-        detail=f"开始执行（{format_subscription_trigger(trigger)}）",
-        last_run_at=run_started_at,
-        last_error="",
-        stats={
-            "run_id": subscription_run_id,
-            "batch_refresh_enabled": batch_refresh_enabled,
-            "scan_settings": scan_runtime_settings,
-        },
-    )
-    share_runtime_cache_token = _subscription_share_entry_runtime_cache_var.set({})
-    share_refreshed_keys_token = _subscription_share_entry_refreshed_keys_var.set(set())
-    share_scan_settings_token = set_subscription_share_scan_runtime_settings(task, provider)
-    subscription_log_context_token = set_subscription_log_context(
-        {
-            "run_id": subscription_run_id,
-            "task_name": task_name,
-            "provider": provider,
-            "media_type": str(task.get("media_type", "movie") or "movie"),
-            "trigger": str(trigger or "").strip().lower() or "manual",
+    entered_main_try = False
+    try:
+        cfg = get_config()
+        task = _load_subscription_task(cfg, task_name)
+        if not task:
+            await write_subscription_log(f"任务不存在: {task_name}", "error")
+            return
+        config_error = validate_subscription_runtime_config(cfg, task)
+        if config_error:
+            await write_subscription_log(f"任务配置错误: {config_error}", "error")
+            upsert_subscription_task_state(task_name, status="failed", detail=config_error, last_error=config_error)
+            update_subscription_summary("任务失败", config_error)
+            return
+        provider = normalize_subscription_provider(task.get("provider", "115"), fallback="115")
+        provider_meta = _get_provider_or_none(provider)
+        provider_link_type = str(getattr(provider_meta, "link_type", "") or "").strip() or ("quark" if provider == "quark" else "115share")
+        provider_label = str(getattr(provider_meta, "label", "") or provider).strip()
+        subscription_run_id = _build_subscription_run_id(task_name)
+        # 批次收口刷新改为固定内置策略，不再由设置项切换。
+        batch_refresh_enabled = provider == "115"
+
+        ensure_db()
+        recovered_jobs = {
+            "checked": 0,
+            "stale": 0,
+            "recovered": 0,
+            "triggered_groups": 0,
+            "triggered_jobs": 0,
+            "skipped_no_monitor": 0,
+            "skipped_missing_monitor": 0,
         }
-    )
-    stage_timer = _create_subscription_stage_timer("prepare")
+        if batch_refresh_enabled:
+            recovered_jobs = _recover_subscription_submitted_jobs(limit=160)
+            if int(recovered_jobs.get("recovered", 0) or 0) > 0:
+                await write_subscription_log(
+                    (
+                        f"已自动收口历史待刷新任务 {int(recovered_jobs.get('recovered', 0) or 0)} 条："
+                        f"触发监控 {int(recovered_jobs.get('triggered_groups', 0) or 0)} 组 / "
+                        f"跳过（未纳入监控）{int(recovered_jobs.get('skipped_no_monitor', 0) or 0)} 条 / "
+                        f"跳过（监控任务不存在）{int(recovered_jobs.get('skipped_missing_monitor', 0) or 0)} 条"
+                    ),
+                    "info",
+                )
+        subscription_status["running"] = True
+        subscription_status["current_task"] = task_name
+        subscription_control["cancel"] = False
+        subscription_last_run[task_name] = time.time()
+        update_subscription_summary("准备执行", f"{task_name} ({trigger})")
+        schedule_ui_state_push(0)
+        run_started_at = now_text()
+        scan_runtime_settings = normalize_subscription_scan_settings(task, provider)
+        upsert_subscription_task_state(
+            task_name,
+            media_type=task.get("media_type", "movie"),
+            status="running",
+            progress=5,
+            detail=f"开始执行（{format_subscription_trigger(trigger)}）",
+            last_run_at=run_started_at,
+            last_error="",
+            stats={
+                "run_id": subscription_run_id,
+                "batch_refresh_enabled": batch_refresh_enabled,
+                "scan_settings": scan_runtime_settings,
+            },
+        )
+        share_runtime_cache_token = _subscription_share_entry_runtime_cache_var.set({})
+        share_refreshed_keys_token = _subscription_share_entry_refreshed_keys_var.set(set())
+        share_scan_settings_token = set_subscription_share_scan_runtime_settings(task, provider)
+        subscription_log_context_token = set_subscription_log_context(
+            {
+                "run_id": subscription_run_id,
+                "task_name": task_name,
+                "provider": provider,
+                "media_type": str(task.get("media_type", "movie") or "movie"),
+                "trigger": str(trigger or "").strip().lower() or "manual",
+            }
+        )
+        stage_timer = _create_subscription_stage_timer("prepare")
+        entered_main_try = True
+    finally:
+        if not entered_main_try:
+            await _release_and_advance_early()
 
     try:
         await write_subscription_log(

@@ -112,6 +112,7 @@ def prune_runtime_memory_caches() -> Dict[str, Any]:
     from .routes.pages import prune_page_runtime_caches
     from .routes.resource import prune_resource_image_cache
     from .routes.strm import prune_strm_runtime_caches
+    from .services.emby_302_proxy import GLOBAL_302_CACHE
     from .services.notify import prune_notify_runtime_caches
 
     detail["pan115"] = _run_prune_step(prune_115_list_cache)
@@ -120,6 +121,7 @@ def prune_runtime_memory_caches() -> Dict[str, Any]:
     detail["pages"] = _run_prune_step(prune_page_runtime_caches)
     detail["resource_image"] = _run_prune_step(prune_resource_image_cache)
     detail["strm"] = _run_prune_step(prune_strm_runtime_caches)
+    detail["emby302_cache"] = _run_prune_step(GLOBAL_302_CACHE.prune_expired)
     detail["notify"] = _run_prune_step(prune_notify_runtime_caches)
     return detail
 
@@ -417,20 +419,132 @@ async def startup() -> None:
             await asyncio.to_thread(_run_prune_step, prune_resource_jobs_if_due)
             await asyncio.sleep(RESOURCE_JOB_PRUNE_INTERVAL_SECONDS)
 
-    asyncio.create_task(monitor_scheduler())
-    asyncio.create_task(offline_completion_watcher())
-    asyncio.create_task(subscription_offline_staging_cleanup_watcher())
-    asyncio.create_task(cross_copy_staging_cleanup_watcher())
-    asyncio.create_task(cross_copy_organize_watcher())
-    asyncio.create_task(cross_copy_progress_watcher())
-    asyncio.create_task(cross_copy_temp_cleanup_watcher())
-    asyncio.create_task(jys_inventory_watcher())
-    asyncio.create_task(subscription_scheduler())
-    asyncio.create_task(sign115_scheduler())
-    asyncio.create_task(memory_housekeeper())
-    asyncio.create_task(resource_jobs_housekeeper())
+    async def pro_temp_play_housekeeper() -> None:
+        from .services.emby_302_proxy import (
+            GLOBAL_TEMP_PLAY,
+            delete_115_temp_records_to_recycle,
+            retry_pending_share_revocations,
+        )
+
+        GLOBAL_TEMP_PLAY.bind_state_file(os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "temp_play_records.json"))
+        await asyncio.sleep(15)
+        while True:
+            try:
+                cfg = get_config()
+                pro = cfg.get("pro_suite") if isinstance(cfg.get("pro_suite"), dict) else {}
+                main_ck = str(cfg.get("cookie_115") or "").strip()
+                sub_ck = str(pro.get("sub_cookie_115") or "").strip()
+                expired = GLOBAL_TEMP_PLAY.collect_expired()
+                if expired:
+                    if main_ck or sub_ck:
+                        _deleted, failed = await asyncio.to_thread(
+                            delete_115_temp_records_to_recycle,
+                            main_ck,
+                            expired,
+                            sub_ck,
+                        )
+                        if failed:
+                            GLOBAL_TEMP_PLAY.restore_failed_records(failed)
+                    else:
+                        GLOBAL_TEMP_PLAY.restore_failed_records(expired)
+                if main_ck:
+                    await asyncio.to_thread(retry_pending_share_revocations, main_ck)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logging.exception("Failed to recycle expired pro temp_play copies")
+            await asyncio.sleep(300)
+
+    async def pro_intel_daily_harvester() -> None:
+        from .services.pan115_intel_hub import ensure_intel_tables, harvest_channels_incremental
+
+        await asyncio.to_thread(ensure_intel_tables, DB_PATH)
+        await asyncio.sleep(25)
+        while True:
+            try:
+                cfg = get_config()
+                pro = cfg.get("pro_suite") if isinstance(cfg.get("pro_suite"), dict) else {}
+                if pro.get("intel_auto_harvest", True):
+                    proxy_u = ""
+                    if cfg.get("tg_proxy_enabled") and cfg.get("tg_proxy_host") and cfg.get("tg_proxy_port"):
+                        proxy_u = f"{cfg.get('tg_proxy_protocol', 'http')}://{cfg.get('tg_proxy_host')}:{cfg.get('tg_proxy_port')}"
+                    await asyncio.to_thread(harvest_channels_incremental, DB_PATH, proxy_u, 2, 5)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logging.exception("Failed in periodic 115 intel channel harvest")
+            cfg_now = get_config()
+            pro_now = cfg_now.get("pro_suite") if isinstance(cfg_now.get("pro_suite"), dict) else {}
+            try:
+                hours = max(1, min(48, int(pro_now.get("intel_harvest_hours") or 6)))
+            except (TypeError, ValueError):
+                hours = 6
+            await asyncio.sleep(hours * 3600)
+
+    async def pro_tg_bot_command_watcher() -> None:
+        from .services.tg_poster_bot import poll_telegram_bot_commands_once
+
+        await asyncio.sleep(18)
+        while True:
+            try:
+                cfg = get_config()
+                pro = cfg.get("pro_suite") if isinstance(cfg.get("pro_suite"), dict) else {}
+                cmds_on = bool(pro.get("tg_bot_commands_enabled", False))
+                tk = str(pro.get("tg_bot_token") or "").strip()
+                cid = str(pro.get("tg_chat_id") or "").strip()
+                if cmds_on and tk and cid:
+                    raw_uids = pro.get("tg_allowed_user_ids") or ""
+                    if isinstance(raw_uids, list):
+                        allow_uids = [str(u).strip() for u in raw_uids if str(u).strip()]
+                    else:
+                        allow_uids = [u.strip() for u in str(raw_uids).split(",") if u.strip()]
+                    await asyncio.to_thread(
+                        poll_telegram_bot_commands_once,
+                        tk,
+                        cid,
+                        DB_PATH,
+                        str(cfg.get("cookie_115") or ""),
+                        str(pro.get("default_save_cid") or "0"),
+                        True,
+                        bool(pro.get("tg_bot_allow_save", False)),
+                        allow_uids,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logging.debug("TG bot poll error", exc_info=True)
+            await asyncio.sleep(8)
+
+    _STARTUP_ASYNC_TASKS.clear()
+    for _coro in (
+        monitor_scheduler(),
+        offline_completion_watcher(),
+        subscription_offline_staging_cleanup_watcher(),
+        cross_copy_staging_cleanup_watcher(),
+        cross_copy_organize_watcher(),
+        cross_copy_progress_watcher(),
+        cross_copy_temp_cleanup_watcher(),
+        jys_inventory_watcher(),
+        subscription_scheduler(),
+        sign115_scheduler(),
+        memory_housekeeper(),
+        resource_jobs_housekeeper(),
+        pro_temp_play_housekeeper(),
+        pro_intel_daily_harvester(),
+        pro_tg_bot_command_watcher(),
+    ):
+        _STARTUP_ASYNC_TASKS.append(asyncio.create_task(_coro))
+
+
+_STARTUP_ASYNC_TASKS: list = []
 
 
 @app.on_event("shutdown")
 async def shutdown_background_runtime() -> None:
+    tasks = [t for t in _STARTUP_ASYNC_TASKS if not t.done()]
+    for t in tasks:
+        t.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    _STARTUP_ASYNC_TASKS.clear()
     stop_background_runtime()

@@ -9,8 +9,6 @@ name: CI
 on:
   push:
     branches: [main]
-    paths:
-      - version.json
   pull_request:
   workflow_dispatch:
     inputs:
@@ -44,10 +42,13 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install --prefer-binary -r requirements.txt httpx
+        # 严格只装生产依赖清单，确保测试与生产镜像依赖 100% 同源
+        run: pip install --prefer-binary -r requirements.txt
 
-      - name: Compile Python
-        run: python -m compileall -q app main.py
+      - name: Compile Python & Cold Import Gate
+        run: |
+          python -m compileall -q app main.py
+          python -c "import main; assert main.app is not None"
 
       - name: Check JS syntax
         # 前端是 ES Module：直接 `node --check foo.js` 会静默放过语法错误，

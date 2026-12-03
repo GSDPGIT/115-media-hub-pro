@@ -191,6 +191,12 @@ def build_folder_manifest(
         entries = payload.get("entries") if isinstance(payload, dict) else None
         if not isinstance(entries, list):
             raise xcc.CrossCloudCopyError(f"读取源文件夹「{where}」失败：网盘没有返回文件列表")
+        if isinstance(payload, dict) and (
+            payload.get("entries_complete") is False or payload.get("has_more") is True
+        ):
+            # P2-04：上游分页截断时明确标记清单不完整，禁止声明完整完成
+            truncated = True
+            skipped.append({"path": prefix or "", "reason": "目录列表分页未返回完整内容（已截断）"})
 
         # 排序只为结果稳定（测试与重复执行时顺序一致），不影响正确性
         ordered = sorted(
@@ -526,11 +532,13 @@ def copy_folder_across_clouds(
     # ---- 4. 汇总 ----
     if dir_failed and total_files == 0:
         status = "failed"
+    elif manifest.get("truncated"):
+        status = "partial"
     elif total_files == 0:
         status = "completed"
     elif files_done + files_skipped == 0:
         status = "failed"
-    elif files_failed:
+    elif files_failed or dir_failed:
         status = "partial"
     else:
         status = "completed"

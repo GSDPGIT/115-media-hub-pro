@@ -864,25 +864,54 @@ async def _sync_task_tree_bytes(
         if cfg.get("sync_clean", True):
             cursor.execute(
                 """
-                SELECT relative_path FROM local_files
+                SELECT relative_path, scan_token FROM local_files
                 WHERE scan_token <> ? AND (relative_path = ? OR relative_path LIKE ? ESCAPE '\\')
                 """,
                 (scan_token, scope, scope_pattern),
             )
-            for (dead_path,) in cursor.fetchall():
-                try:
-                    if delete_managed_strm_file(str(dead_path or "")):
-                        deleted_file_count += 1
-                except Exception:
-                    delete_failed_file_count += 1
-            cursor.execute(
-                """
-                DELETE FROM local_files
-                WHERE scan_token <> ? AND (relative_path = ? OR relative_path LIKE ? ESCAPE '\\')
-                """,
-                (scan_token, scope, scope_pattern),
-            )
-            conn.commit()
+            dead_pairs = [(str(r[0] or ""), str(r[1] or "")) for r in cursor.fetchall() if r and r[0]]
+            dead_rows = [p for p, _tok in dead_pairs]
+            pro_cfg = cfg.get("pro_suite") if isinstance(cfg.get("pro_suite"), dict) else {}
+            guard_enabled = bool(pro_cfg.get("sync_guard_enabled", True))
+            allow_delete = True
+            if guard_enabled and dead_pairs:
+                from .. import db as _db_mod
+                from .sync_guard import get_global_sync_guard
+
+                guard = get_global_sync_guard(os.path.join(os.path.dirname(os.path.abspath(_db_mod.DB_PATH)), "sync_remove_guard.json"))
+                max_ratio = float(pro_cfg.get("sync_guard_max_ratio", 0.01) or 0.01)
+                min_count = int(pro_cfg.get("sync_guard_min_count", 20) or 20)
+                verdict = guard.evaluate_deletion_batch(
+                    scope_id=scope or str(task.get("id") or "root"),
+                    total_alive_count=max(total_files, len(dead_pairs)),
+                    candidate_deletes=[{"id": p, "path": p, "scan_token": tok} for p, tok in dead_pairs],
+                    max_ratio=max_ratio,
+                    min_trigger_count=min_count,
+                    generation_token=str(scan_token or ""),
+                )
+                if not verdict.get("allowed", True):
+                    allow_delete = False
+                    await write_log(
+                        f"🛡️ 防误删熔断已拦截：待清理 {len(dead_rows)} 条（占比 {verdict.get('ratio', 0)*100:.2f}%），"
+                        f"事件号 {verdict.get('event_id')}，请前往「旗舰增强」页面确认放行或取消",
+                        "warn",
+                    )
+
+            if allow_delete:
+                for dead_path in dead_rows:
+                    try:
+                        if delete_managed_strm_file(dead_path):
+                            deleted_file_count += 1
+                    except Exception:
+                        delete_failed_file_count += 1
+                cursor.execute(
+                    """
+                    DELETE FROM local_files
+                    WHERE scan_token <> ? AND (relative_path = ? OR relative_path LIKE ? ESCAPE '\\')
+                    """,
+                    (scan_token, scope, scope_pattern),
+                )
+                conn.commit()
 
         await write_log(
             f"任务解析: 命中 {matched_count} | 生成/更新 {generated_file_count} | 保持不变 {unchanged_file_count} | "

@@ -1727,6 +1727,28 @@ def _run_inbox_quick_import(
                             }
                         )
                         continue
+                    # 可选接入 Pro 二级智能分类策略 (category.yaml)：按地区/语言/类型/关键词自动细分二级分类目录 (P2-10)
+                    pro_cfg_now = cfg.get("pro_suite") if isinstance(cfg.get("pro_suite"), dict) else {}
+                    used_category_routing = False
+                    if pro_cfg_now.get("enable_category_routing"):
+                        try:
+                            from .category_policy import classify_media_metadata, parse_simple_category_yaml
+
+                            from .. import db as _db_mod
+
+                            cat_yaml_fp = os.path.join(os.path.dirname(os.path.abspath(_db_mod.DB_PATH)), "category.yaml")
+                            custom_pol = None
+                            if os.path.isfile(cat_yaml_fp):
+                                with open(cat_yaml_fp, "r", encoding="utf-8") as cyf:
+                                    custom_pol = parse_simple_category_yaml(cyf.read()) or None
+                            sub_cat = classify_media_metadata(media_type, candidate, policy=custom_pol)
+                            if sub_cat and not str(target.get("scan_rel", "")).rstrip("/").endswith("/" + sub_cat):
+                                target = dict(target)
+                                target["scan_rel"] = normalize_relative_path(join_relative_path(target["scan_rel"], sub_cat))
+                                target["scan_path"] = f"{str(target.get('scan_path', '')).rstrip('/')}/{sub_cat}"
+                                used_category_routing = True
+                        except Exception as cat_exc:
+                            logging.warning("接收夹二级分类策略解析异常，已回退默认目标目录：%s", cat_exc)
                     options = _target_scrape_options(target)
                     options["force_media_folder"] = True
                     try:
@@ -1735,14 +1757,28 @@ def _run_inbox_quick_import(
                             target["scan_rel"],
                         )
                     except Exception as exc:
-                        left.append(
-                            {
-                                "name": str(item.get("name", "") or ""),
-                                "reason_code": "target_unavailable",
-                                "reason": f"目标监控目录不可用：{str(exc)[:120]}",
-                            }
-                        )
-                        continue
+                        target_cid = ""
+                        if used_category_routing:
+                            # 二级分类目录尚未预建时自动创建
+                            try:
+                                from ..providers.registry import get_or_none as _get_p_for_cat
+
+                                p_obj = _get_p_for_cat(provider)
+                                ensurer = getattr(p_obj, "ensure_folder_id_by_path", None) if p_obj else None
+                                p_cookie = p_obj.get_cookie(cfg) if (p_obj and hasattr(p_obj, "get_cookie")) else str(cfg.get("cookie_115") or "")
+                                if callable(ensurer) and p_cookie:
+                                    target_cid = str(ensurer(p_cookie, target["scan_rel"]) or "").strip()
+                            except Exception as mk_exc:
+                                exc = RuntimeError(f"自动创建二级分类目录「{target['scan_rel']}」失败：{mk_exc}")
+                        if not target_cid:
+                            left.append(
+                                {
+                                    "name": str(item.get("name", "") or ""),
+                                    "reason_code": "target_unavailable",
+                                    "reason": f"目标监控目录不可用：{str(exc)[:120]}",
+                                }
+                            )
+                            continue
                     source_entry = item.get("entry") if isinstance(item.get("entry"), dict) else {}
                     source_entry_name = str(source_entry.get("name", "") or "").strip()
                     season_pack = 0

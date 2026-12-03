@@ -217,19 +217,55 @@ def _is_private_ip(host: str) -> bool:
 
 
 def _path_allowed(path: str) -> bool:
-    """白名单判定。
-
-    前缀表里大多带尾斜杠（``/Users/``），但 Emby/Jellyfin 协议里有一批**裸路径**
-    端点，例如 Seerr 的 ``getUsers()`` 调的是 ``GET /Users``（没有尾斜杠）。
-    只按前缀比会把它们判成 404，Seerr 保存媒体服务器、同步用户时直接报失败。
-    所以额外放行「去掉尾斜杠后完全相等」这一种情况，其余仍按前缀匹配。
-    """
+    """白名单判定（P2-02 最小权限加固：阻断管理配置、重启关机、密码策略等敏感子路径）。"""
+    low = str(path or "").lower()
+    blocked_fragments = (
+        "/system/configuration",
+        "/system/shutdown",
+        "/system/restart",
+        "/system/logs",
+        "/password",
+        "/policy",
+        "/configuration",
+        "/connect/exchange",
+    )
+    if any(frag in low for frag in blocked_fragments):
+        return False
     for prefix in _ALLOWED_PREFIXES:
         if path == prefix or path.startswith(prefix):
             return True
         if prefix.endswith("/") and path == prefix.rstrip("/"):
             return True
     return False
+
+
+def _method_allowed_for_bridge(method: str, path: str) -> bool:
+    """Emby 兼容桥只读方法白名单：仅允许 GET/HEAD/OPTIONS，以及 Seerr 鉴权必需的 POST /Auth/Keys 与 /Users/AuthenticateByName。"""
+    m = str(method or "GET").upper()
+    if m in ("GET", "HEAD", "OPTIONS"):
+        return True
+    if m == "POST":
+        norm = path.rstrip("/")
+        if norm.startswith("/Auth/Keys") or norm == "/Users/AuthenticateByName":
+            return True
+    return False
+
+
+def _extract_bridge_caller_token(query: str, headers: Dict[str, str]) -> str:
+    qs = urllib.parse.parse_qs(query or "")
+    for qk in ("api_key", "X-Emby-Token"):
+        vals = qs.get(qk)
+        if vals and str(vals[0] or "").strip():
+            return str(vals[0]).strip()
+    for hk, hv in (headers or {}).items():
+        hkl = hk.lower()
+        if hkl in ("x-emby-token", "x-mediabrowser-token") and str(hv or "").strip():
+            return str(hv).strip()
+        if hkl in ("authorization", "x-emby-authorization"):
+            parsed = _parse_media_browser_header(hv)
+            if parsed.get("Token"):
+                return str(parsed["Token"]).strip()
+    return ""
 
 
 def _normalize_upstream(upstream: str) -> str:
@@ -252,6 +288,7 @@ def _bridge_settings() -> Dict[str, Any]:
         "username": str(cfg.get("emby_bridge_username", "") or "").strip(),
         "password": str(cfg.get("emby_bridge_password", "") or "").strip(),
         "allow_public": bool(cfg.get("emby_bridge_allow_public")),
+        "bridge_api_key": str(cfg.get("emby_bridge_api_key", "") or "").strip(),
     }
 
 
@@ -663,9 +700,27 @@ async def handle(method: str, path: str, query: str, headers: Dict[str, str], bo
     if not bridge_configured(settings):
         return 503, {}, {"error": "emby-bridge 未配置：请先在参数配置页填写极影视地址与媒体库账号"}
 
-    # 白名单校验
+    # 白名单校验（路径 + HTTP 方法最小化 + 可选专用桥接鉴权令牌）
     if not _path_allowed(path):
         return 404, {}, {"error": "emby-bridge 不转发该路径"}
+    if not _method_allowed_for_bridge(method, path):
+        return 405, {}, {"error": "emby-bridge 仅允许只读查询方法"}
+
+    req_bridge_key = settings.get("bridge_api_key", "")
+    if req_bridge_key and not path.startswith("/Auth/Keys") and path.rstrip("/") != "/Users/AuthenticateByName":
+        import hmac as _hmac
+        caller_tk = _extract_bridge_caller_token(query, headers)
+        pseudo_tk = ""
+        try:
+            pseudo_tk = _stable_pseudo_key(settings)
+        except Exception:
+            pseudo_tk = ""
+        valid_tk = bool(caller_tk) and (
+            _hmac.compare_digest(caller_tk, req_bridge_key)
+            or (bool(pseudo_tk) and _hmac.compare_digest(caller_tk, pseudo_tk))
+        )
+        if not valid_tk:
+            return 401, {}, {"error": "emby-bridge 专用令牌校验未通过"}
 
     upstream = settings["upstream"]
     upstream_path = path

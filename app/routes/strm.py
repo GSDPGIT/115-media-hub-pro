@@ -860,6 +860,38 @@ async def _stream_115_response(
 
     return StreamingResponse(_stream_upstream_body(), status_code=status_code, headers=response_headers)
 
+_STRM_RELAY_SEMAPHORE = asyncio.Semaphore(4)
+
+
+def _verify_strm_play_auth(request: Request, cfg: Dict[str, Any], raw_path: str, pick_code: str) -> bool:
+    """校验 /strm/proxy 播放授权（修复 P1-05）：
+    - 已登录有效管理会话放行；
+    - 携带有效 HMAC `sig` 签名放行；
+    - 仅当管理员显式开启 `allow_unsigned_legacy_strm=True` 兼容旧无签名 STRM 时才放行无签名请求。
+    """
+    if request.session.get("logged_in"):
+        expected_ver = int(cfg.get("auth_session_version", 1) or 1)
+        if int(request.session.get("auth_ver", 1) or 1) == expected_ver:
+            return True
+
+    sig = str(request.query_params.get("sig", "") or "").strip()
+    play_secret = str(cfg.get("strm_play_secret", "") or "").strip()
+    if sig and play_secret:
+        norm_path = normalize_remote_path(raw_path) if raw_path else ""
+        candidates = [
+            sign_strm_play_query(play_secret, norm_path, ""),
+            sign_strm_play_query(play_secret, norm_path, pick_code),
+        ]
+        if pick_code and not norm_path:
+            candidates.append(sign_strm_play_query(play_secret, "", pick_code))
+        if any(exp and hmac.compare_digest(exp, sig) for exp in candidates):
+            return True
+
+    if bool(cfg.get("allow_unsigned_legacy_strm", False)):
+        return True
+    return False
+
+
 @router.api_route("/strm/proxy", methods=["GET", "HEAD"], include_in_schema=False)
 async def proxy_strm_play(request: Request) -> Response:
     cfg = get_config()
@@ -871,6 +903,20 @@ async def proxy_strm_play(request: Request) -> Response:
     pick_code = _normalize_pick_code(
         request.query_params.get("pickcode", "") or request.query_params.get("pick_code", "")
     )
+    if not _verify_strm_play_auth(request, cfg, raw_path, pick_code):
+        return JSONResponse(
+            status_code=401,
+            content={"ok": False, "msg": "STRM 播放链接缺少有效授权签名（旧链接请重签或显式开启兼容开关）"},
+        )
+
+    default_mode = str(cfg.get("strm_proxy_mode", os.environ.get("STRM_PROXY_MODE", "redirect_direct")) or "").strip().lower()
+    mode_param = str(request.query_params.get("mode", "") or "").strip().lower()
+    if mode_param and mode_param != default_mode and not bool(cfg.get("allow_client_strm_mode_override", False)):
+        return JSONResponse(
+            status_code=403,
+            content={"ok": False, "msg": "禁止客户端覆盖服务端 STRM 播放模式（如 proxy/relay 中继）"},
+        )
+
     if (not pick_code) and raw_path:
         try:
             pick_code = await asyncio.to_thread(_resolve_pick_code_by_path, cfg, cookie, raw_path)
@@ -894,9 +940,14 @@ async def proxy_strm_play(request: Request) -> Response:
         [part for part in [str(cookie or "").strip(), str(download_cookie or "").strip()] if part]
     )
 
-    mode_param = str(request.query_params.get("mode", "") or "").strip().lower()
     default_mode = str(cfg.get("strm_proxy_mode", os.environ.get("STRM_PROXY_MODE", "redirect_direct")) or "").strip().lower()
-    resolved_mode = mode_param or default_mode
+    # 默认禁止调用方通过 ?mode=proxy 强制占用服务端出口带宽，仅当管理员显式允许覆盖时采信
+    if bool(cfg.get("allow_client_strm_mode_override", False)):
+        mode_param = str(request.query_params.get("mode", "") or "").strip().lower()
+        resolved_mode = mode_param or default_mode
+    else:
+        resolved_mode = default_mode
+
     use_relay_redirect = resolved_mode in {"relay", "relay_redirect", "relay307", "307"}
     use_direct_proxy = resolved_mode in {"proxy", "direct_proxy", "stream"}
 
@@ -904,19 +955,25 @@ async def proxy_strm_play(request: Request) -> Response:
         relay_token = _register_relay_token(download_url, relay_cookie, client_user_agent, pick_code=pick_code)
         relay_base = str(request.url_for("relay_strm_play"))
         relay_url = relay_base + "?" + urllib.parse.urlencode({"token": relay_token})
-        # 307 比 302 更稳定：避免播放器在重定向后错误改写请求方法。
-        return RedirectResponse(url=relay_url, status_code=307)
+        return RedirectResponse(url=relay_url, status_code=307, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
     if use_direct_proxy:
-        return await _stream_115_response(
-            request=request,
-            upstream_url=download_url,
-            upstream_cookie=relay_cookie,
-            upstream_user_agent=client_user_agent,
-            upstream_pick_code=pick_code,
-            refresh_cookie_115=cookie,
-        )
+        if _STRM_RELAY_SEMAPHORE.locked():
+            return JSONResponse(status_code=429, content={"ok": False, "msg": "服务端流中继并发已达上限"})
+        async with _STRM_RELAY_SEMAPHORE:
+            return await _stream_115_response(
+                request=request,
+                upstream_url=download_url,
+                upstream_cookie=relay_cookie,
+                upstream_user_agent=client_user_agent,
+                upstream_pick_code=pick_code,
+                refresh_cookie_115=cookie,
+            )
     # 默认策略：302 直跳 115 上游下载地址，最大化播放速度并避免服务端中继流量。
-    return RedirectResponse(url=download_url, status_code=302)
+    return RedirectResponse(
+        url=download_url,
+        status_code=302,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
 
 
 @router.api_route("/strm/relay", methods=["GET", "HEAD"], include_in_schema=False)

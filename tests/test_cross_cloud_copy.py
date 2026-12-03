@@ -564,9 +564,37 @@ class TestMediaHashCacheIntegration(CrossCloudCopyTestBase):
         )
 
         self.assertEqual(result.sha1, self.sha1)
+        scoped_provider = xcc._scoped_media_hash_provider("quark", "cookie-q")
+        self.assertEqual(
+            media_hash_cache.lookup_file_hash(scoped_provider, "fid-write", len(self.data)),
+            self.sha1,
+        )
+        # 多账号严格隔离：写入侧仅落在当前账号作用域，不污染裸 provider 或其他账号
         self.assertEqual(
             media_hash_cache.lookup_file_hash("quark", "fid-write", len(self.data)),
+            "",
+        )
+
+    def test_media_hash_cache_isolated_across_accounts(self):
+        """同网盘不同 Cookie 账号即使 file_id 与大小相同，也不得串用彼此的持久化哈希缓存。"""
+        source = self._source("fid-shared")
+        target = _RapidTarget("115", supports_upload=True, upload_result=_rapid_result())
+        self.get_responses = [_FakeResponse(200, _chunked(self.data))]
+        self._copy(
+            source_provider=source,
+            source_cookie="cookie-account-A",
+            target_provider=target,
+            source_file_id="fid-shared",
+            size=len(self.data),
+            filename="a.mkv",
+        )
+        self.assertEqual(
+            xcc.resolve_source_hash(source, "cookie-account-A", "fid-shared", size=len(self.data)).get("sha1"),
             self.sha1,
+        )
+        self.assertEqual(
+            xcc.resolve_source_hash(source, "cookie-account-B", "fid-shared", size=len(self.data)),
+            {},
         )
 
     def test_dirty_cache_heals_and_recomputes(self):
@@ -587,8 +615,8 @@ class TestMediaHashCacheIntegration(CrossCloudCopyTestBase):
                 filename="d.mkv",
             )
 
-        # 自愈分支必须真的执行过：清过一次脏缓存
-        forget_spy.assert_called_once_with("quark", "fid-dirty")
+        # 自愈分支必须真的执行过：精准清掉命中的旧脏缓存（含裸 provider 键）
+        forget_spy.assert_any_call("quark", "fid-dirty")
         self.assertEqual(result.status, "uploaded")
         self.assertEqual(result.sha1, self.sha1)
         # 第一次走零流量路径（上传时才下载）校验失败 → 必须重新下载算哈希
@@ -596,10 +624,15 @@ class TestMediaHashCacheIntegration(CrossCloudCopyTestBase):
         self.assertEqual(target.upload_calls[-1]["sha1"], self.sha1)
         self.assertEqual(target.upload_calls[-1]["md5"], hashlib.md5(self.data).hexdigest())
         self.assertEqual(source.hash_calls, 0)  # 夸克没哈希能力，不该去问
-        # 脏缓存被替换成重算后的正确值
+        # 重算后的正确值沉淀在当前账号作用域，旧裸键已清干净
+        scoped_provider = xcc._scoped_media_hash_provider("quark", "cookie-q")
+        self.assertEqual(
+            media_hash_cache.lookup_file_hash(scoped_provider, "fid-dirty", len(self.data)),
+            self.sha1,
+        )
         self.assertEqual(
             media_hash_cache.lookup_file_hash("quark", "fid-dirty", len(self.data)),
-            self.sha1,
+            "",
         )
 
     def test_clean_cache_hit_needs_no_download(self):

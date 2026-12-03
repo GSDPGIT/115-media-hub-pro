@@ -15,7 +15,7 @@ from ..services import emby_bridge
 
 router = APIRouter(prefix="/emby-bridge", tags=["emby-bridge"])
 
-_METHODS = ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH"]
+_METHODS = ["GET", "POST", "HEAD", "OPTIONS"]
 
 
 @router.api_route("/{path:path}", methods=_METHODS)

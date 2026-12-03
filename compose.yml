@@ -19,7 +19,9 @@ services:
       - ${MH_STORAGE_DIR:-./data/storage}:/app/storage
 
     ports:
-      - "${MH_PORT:-18080}:18080"
+      # 默认仅绑定本机回环地址防止明文暴露公网；需局域网/反代访问时在 .env 设 MH_BIND_HOST=0.0.0.0 并前置 TLS 反代
+      - "${MH_BIND_HOST:-127.0.0.1}:${MH_PORT:-18080}:18080"
     environment:
       - TZ=${TZ:-Asia/Shanghai}
+      - SESSION_HTTPS_ONLY=${SESSION_HTTPS_ONLY:-0}
     restart: always

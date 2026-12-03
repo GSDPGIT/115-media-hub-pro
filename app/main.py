@@ -1,4 +1,5 @@
-from fastapi import Depends
+from fastapi import Depends, Request
+from fastapi.responses import JSONResponse
 
 from .core import app, require_auth
 from .routes.cross_copy import router as cross_copy_router
@@ -6,6 +7,13 @@ from .routes.emby_bridge import router as emby_bridge_router
 from .routes.events import router as events_router
 from .routes.monitor import router as monitor_router, webhook_router
 from .routes.pages import router as pages_router
+from .routes.pro_features import ProBadJsonError, public_pro_router, router as pro_features_router
+from .routes.pro_ultimate import public_ultimate_router, router as pro_ultimate_router
+
+
+@app.exception_handler(ProBadJsonError)
+async def _handle_pro_bad_json(_request: Request, exc: ProBadJsonError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content={"ok": False, "msg": exc.msg})
 from .routes.recommendation import router as recommendation_router
 from .routes.resource import router as resource_router
 from .routes.scraper import router as scraper_router
@@ -33,6 +41,10 @@ app.include_router(recommendation_router, dependencies=_auth_deps)
 app.include_router(cross_copy_router, dependencies=_auth_deps)
 app.include_router(servarr_router)  # 自带 /api/v3 前缀与 X-Api-Key 鉴权，不走登录会话
 app.include_router(emby_bridge_router)  # 自带 /emby-bridge 前缀，对 Seerr 侧透明，不走登录会话
+app.include_router(pro_features_router, dependencies=_auth_deps)
+app.include_router(pro_ultimate_router, dependencies=_auth_deps)
+app.include_router(public_pro_router)  # 302 播放直链反代与 Emby Webhook 公共网关
+app.include_router(public_ultimate_router)  # Web 弹幕悬浮层公共拉取接口
 
 from . import startup  # noqa: E402,F401
 

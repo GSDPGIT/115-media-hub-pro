@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ROOT = REPO_ROOT / "static" / "js"
+TEMPLATES_ROOT = REPO_ROOT / "templates"
+_INLINE_SCRIPT_RE = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.I | re.S)
 
 
 def _node() -> str | None:
@@ -108,16 +111,34 @@ def main(argv: list[str]) -> int:
                 except ValueError:
                     shown = source
                 failures.append(f"{shown}: {error}")
+
+        # 若为默认全量检查，同步校验 templates/**/*.html 中的内联 <script> 语法（忽略含 Jinja {{ / {% 的动态块）
+        inline_checked = 0
+        if not targets and TEMPLATES_ROOT.is_dir():
+            for html_file in sorted(TEMPLATES_ROOT.rglob("*.html")):
+                raw_html = html_file.read_text(encoding="utf-8", errors="ignore")
+                for idx, m in enumerate(_INLINE_SCRIPT_RE.finditer(raw_html), 1):
+                    code = m.group(1)
+                    if "{{" in code or "{%" in code or not code.strip():
+                        continue
+                    inline_mirror = workdir / f"{html_file.stem}.inline{idx}.js"
+                    inline_mirror.write_text(code, encoding="utf-8")
+                    proc = subprocess.run([node, "--check", str(inline_mirror)], capture_output=True, text=True)
+                    inline_checked += 1
+                    if proc.returncode != 0:
+                        rel_h = html_file.relative_to(REPO_ROOT)
+                        err_line = next((ln.strip() for ln in (proc.stderr or "").splitlines() if ln.strip()), "内联脚本语法错误")
+                        failures.append(f"{rel_h} [inline script #{idx}]: {err_line}")
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
     if failures:
-        print(f"✗ {len(failures)}/{len(files)} 个前端文件无法按 ES Module 解析：", file=sys.stderr)
+        print(f"✗ 发现 {len(failures)} 处前端/模板脚本语法错误：", file=sys.stderr)
         for line in failures:
             print(f"  {line}", file=sys.stderr)
         return 1
 
-    print(f"✓ {len(files)} 个前端文件按 ES Module 解析通过")
+    print(f"✓ {len(files)} 个前端文件按 ES Module 解析通过（另校验 {inline_checked} 段模板内联脚本）")
     return 0
 
 

@@ -128,15 +128,40 @@ async def do_login(request: Request) -> JSONResponse:
         if len(attempts) >= _LOGIN_MAX_ATTEMPTS:
             return JSONResponse(status_code=429, content={"ok": False, "msg": "登录失败次数过多，请5分钟后重试"})
 
-    data = await request.json()
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "请求格式错误"})
+    if not isinstance(data, dict):
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "请求格式错误"})
     cfg = get_config()
     username_ok = hmac.compare_digest(str(data.get("username", "")), str(cfg.get("username", "")))
     password_ok = verify_password(str(data.get("password", "")), str(cfg.get("password", "")))
     if username_ok and password_ok:
+        pro_cfg = cfg.get("pro_suite") if isinstance(cfg.get("pro_suite"), dict) else {}
+        if pro_cfg.get("totp_enabled") and str(pro_cfg.get("totp_secret") or "").strip():
+            from ..services.pro_toolbox import verify_totp_code
+
+            otp_code = str(data.get("otp_code") or "").strip()
+            if not otp_code:
+                return JSONResponse(
+                    status_code=401,
+                    content={"ok": False, "require_2fa": True, "msg": "已开启双因素认证，请输入 6 位动态口令"},
+                )
+            if not verify_totp_code(str(pro_cfg["totp_secret"]), otp_code):
+                with _login_attempts_lock:
+                    _login_attempts.setdefault(client_ip, []).append(now)
+                return JSONResponse(
+                    status_code=401,
+                    content={"ok": False, "require_2fa": True, "msg": "6 位动态口令错误或已过期"},
+                )
         with _login_attempts_lock:
             _login_attempts.pop(client_ip, None)
+        request.session.clear()
         request.session["logged_in"] = True
-        return JSONResponse(content={"ok": True})
+        request.session["auth_ver"] = int(cfg.get("auth_session_version", 1) or 1)
+        must_change = is_default_or_bootstrap_password(cfg)
+        return JSONResponse(content={"ok": True, "must_change_password": must_change})
 
     with _login_attempts_lock:
         _login_attempts.setdefault(client_ip, []).append(now)
@@ -145,8 +170,12 @@ async def do_login(request: Request) -> JSONResponse:
 
 @router.get("/", response_class=HTMLResponse)
 async def index(request: Request) -> HTMLResponse:
-    if not request.session.get("logged_in"):
+    cfg = get_config()
+    if not is_valid_admin_session(request, cfg):
+        request.session.clear()
         return RedirectResponse(url="/login")
+    if is_default_or_bootstrap_password(cfg):
+        return RedirectResponse(url="/login?must_change=1")
     return HTMLResponse(await asyncio.to_thread(_read_template, "index.html"))
 
 
@@ -186,6 +215,53 @@ async def install_magnet_userscript(request: Request):
 async def logout(request: Request) -> JSONResponse:
     request.session.clear()
     return JSONResponse(content={"ok": True, "redirect": "/login"})
+
+
+@router.post("/logout_all")
+async def logout_all_sessions(request: Request) -> JSONResponse:
+    cfg = get_config()
+    if not is_valid_admin_session(request, cfg):
+        request.session.clear()
+        return JSONResponse(status_code=401, content={"ok": False, "msg": "未登录或会话已失效"})
+    cfg["auth_session_version"] = int(cfg.get("auth_session_version", 1) or 1) + 1
+    save_config(cfg)
+    request.session.clear()
+    return JSONResponse(content={"ok": True, "redirect": "/login"})
+
+
+@router.post("/api/auth/change-password")
+async def change_admin_password(request: Request) -> JSONResponse:
+    cfg = get_config()
+    if not is_valid_admin_session(request, cfg):
+        request.session.clear()
+        return JSONResponse(status_code=401, content={"ok": False, "msg": "未登录或会话已失效"})
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "JSON 格式错误"})
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "请求载荷必须为对象"})
+
+    cur_pw = str(body.get("current_password") or "")
+    new_pw = str(body.get("new_password") or "").strip()
+    if not verify_password(cur_pw, str(cfg.get("password", "") or "")):
+        return JSONResponse(status_code=401, content={"ok": False, "msg": "当前密码验证失败"})
+    if len(new_pw) < 8 or new_pw == "admin123":
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "新密码长度至少 8 位且不能为默认弱密码"})
+
+    new_ver = int(cfg.get("auth_session_version", 1) or 1) + 1
+    cfg["password"] = hash_password(new_pw)
+    cfg["must_change_password"] = False
+    cfg["auth_session_version"] = new_ver
+    save_config(cfg)
+    try:
+        boot_file = os.path.join(os.path.dirname(DB_PATH), "initial_admin_password.txt")
+        if os.path.isfile(boot_file):
+            os.remove(boot_file)
+    except OSError:
+        pass
+    request.session["auth_ver"] = new_ver
+    return JSONResponse(content={"ok": True, "auth_session_version": new_ver})
 
 
 @router.get("/logout")
