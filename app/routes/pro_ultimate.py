@@ -46,8 +46,10 @@ from ..services.emby_enhancer import (
 from ..services.pan115_intel_hub import (
     delete_intel_channel,
     get_intel_stats,
+    harvest_channels_backfill,
     harvest_channels_incremental,
     list_intel_channels,
+    save_115_share_and_sync_emby,
     save_115_share_to_drive,
     search_115_intel,
     upsert_intel_channel,
@@ -183,8 +185,20 @@ async def api_intel_delete_channel(channel_id: str) -> Dict[str, Any]:
 async def api_intel_harvest(request: Request) -> Dict[str, Any]:
     data = await parse_strict_json_object(request, allow_empty=True)
     cfg = get_config()
+    mode = str(data.get("mode") or "incremental").strip().lower()
+    if mode == "backfill":
+        try:
+            pages = max(1, min(60, int(data.get("pages_per_channel") or 25)))
+        except (TypeError, ValueError):
+            raise ProBadJsonError("pages_per_channel 必须为整数", status_code=400)
+        return await asyncio.to_thread(
+            harvest_channels_backfill,
+            db_path=DB_PATH,
+            proxy_url=_get_tg_proxy_url(cfg),
+            pages_per_channel=pages,
+        )
     try:
-        pages = max(1, min(5, int(data.get("pages_per_channel") or 2)))
+        pages = max(1, min(6, int(data.get("pages_per_channel") or 2)))
     except (TypeError, ValueError):
         raise ProBadJsonError("pages_per_channel 必须为整数", status_code=400)
     return await asyncio.to_thread(
@@ -242,8 +256,27 @@ async def api_intel_save_to_115(request: Request) -> Response:
     sc = str(data.get("share_code") or "").strip()
     pw = str(data.get("receive_code") or "").strip()
     target_cid = str(data.get("target_cid") or pro.get("default_save_cid") or "0").strip()
+    auto_sync_emby = bool(data.get("auto_sync_emby", True))
+    title_hint = str(data.get("title") or "").strip()
     try:
-        res = await asyncio.to_thread(save_115_share_to_drive, _get_115_cookie(cfg), sc, pw, target_cid)
+        if auto_sync_emby:
+            emby_url, emby_key = resolve_emby_server_config(pro, cfg)
+            res = await asyncio.to_thread(
+                save_115_share_and_sync_emby,
+                cookie=_get_115_cookie(cfg),
+                share_code=sc,
+                receive_code=pw,
+                target_cid=target_cid,
+                strm_root=_strm_root_dir(),
+                strm_proxy_base_url=str(cfg.get("strm_proxy_base_url") or ""),
+                strm_play_secret=str(cfg.get("strm_play_secret") or ""),
+                emby_url=emby_url,
+                emby_api_key=emby_key,
+                db_path=DB_PATH,
+                title_hint=title_hint,
+            )
+        else:
+            res = await asyncio.to_thread(save_115_share_to_drive, _get_115_cookie(cfg), sc, pw, target_cid)
         return JSONResponse(content=res)
     except Exception as exc:
         return JSONResponse(status_code=400, content={"ok": False, "msg": str(exc)})

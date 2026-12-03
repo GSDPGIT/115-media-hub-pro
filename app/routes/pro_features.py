@@ -1429,7 +1429,8 @@ async def public_emby_poster_webhook(request: Request) -> Response:
         pushed = False
         if bot_token and chat_id:
             caption = format_safe_html_caption(parsed["badge"], parsed["title"], parsed["subtitle"], parsed["overview"])
-            await asyncio.to_thread(send_telegram_photo_or_text, bot_token, chat_id, caption, card_bytes)
+            tg_px = f"{cfg.get('tg_proxy_protocol', 'http')}://{cfg.get('tg_proxy_host')}:{cfg.get('tg_proxy_port')}" if (cfg.get("tg_proxy_enabled") and cfg.get("tg_proxy_host") and cfg.get("tg_proxy_port")) else ""
+            await asyncio.to_thread(send_telegram_photo_or_text, bot_token, chat_id, caption, card_bytes, 15, tg_px)
             pushed = True
         return JSONResponse(content={"ok": True, "parsed": parsed, "pushed_telegram": pushed})
 
@@ -1450,12 +1451,15 @@ async def api_test_poster_notify(request: Request) -> Dict[str, Any]:
     )
     if not (bot_token and chat_id):
         return {"ok": True, "pushed": False, "msg": "卡片渲染成功（填写 TG Bot Token 与 Chat ID 后可实发推送）", "card_bytes": len(card_bytes or b"")}
+    tg_px = f"{cfg.get('tg_proxy_protocol', 'http')}://{cfg.get('tg_proxy_host')}:{cfg.get('tg_proxy_port')}" if (cfg.get("tg_proxy_enabled") and cfg.get("tg_proxy_host") and cfg.get("tg_proxy_port")) else ""
     res = await asyncio.to_thread(
         send_telegram_photo_or_text,
         bot_token,
         chat_id,
         "<b>✨ 115 Media Hub Pro 高颜值海报通知测试成功！</b>",
         card_bytes,
+        15,
+        tg_px,
     )
     return {"ok": True, "pushed": True, "telegram_response": res}
 

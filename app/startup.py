@@ -469,6 +469,9 @@ async def startup() -> None:
                     if cfg.get("tg_proxy_enabled") and cfg.get("tg_proxy_host") and cfg.get("tg_proxy_port"):
                         proxy_u = f"{cfg.get('tg_proxy_protocol', 'http')}://{cfg.get('tg_proxy_host')}:{cfg.get('tg_proxy_port')}"
                     await asyncio.to_thread(harvest_channels_incremental, DB_PATH, proxy_u, 2, 5)
+                    from .services.pan115_intel_hub import prune_stale_dead_intel_items
+
+                    await asyncio.to_thread(prune_stale_dead_intel_items, DB_PATH, 30)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -498,6 +501,12 @@ async def startup() -> None:
                         allow_uids = [str(u).strip() for u in raw_uids if str(u).strip()]
                     else:
                         allow_uids = [u.strip() for u in str(raw_uids).split(",") if u.strip()]
+                    proxy_u = ""
+                    if cfg.get("tg_proxy_enabled") and cfg.get("tg_proxy_host") and cfg.get("tg_proxy_port"):
+                        proxy_u = f"{cfg.get('tg_proxy_protocol', 'http')}://{cfg.get('tg_proxy_host')}:{cfg.get('tg_proxy_port')}"
+                    from .services.emby_302_proxy import resolve_emby_server_config
+
+                    e_url, e_key = resolve_emby_server_config(pro, cfg)
                     await asyncio.to_thread(
                         poll_telegram_bot_commands_once,
                         tk,
@@ -508,6 +517,14 @@ async def startup() -> None:
                         True,
                         bool(pro.get("tg_bot_allow_save", False)),
                         allow_uids,
+                        3,
+                        10,
+                        proxy_u,
+                        os.environ.get("STRM_DIR") or STRM_ROOT,
+                        str(cfg.get("strm_proxy_base_url") or ""),
+                        str(cfg.get("strm_play_secret") or ""),
+                        e_url,
+                        e_key,
                     )
             except asyncio.CancelledError:
                 raise

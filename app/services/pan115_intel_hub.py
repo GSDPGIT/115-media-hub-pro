@@ -524,6 +524,126 @@ def harvest_channels_incremental(
     }
 
 
+def harvest_channels_backfill(
+    db_path: str,
+    proxy_url: str = "",
+    pages_per_channel: int = 25,
+    max_workers: int = 4,
+    timeout: int = 14,
+) -> Dict[str, Any]:
+    """全频道深度历史回溯抓取：忽略现有高水位，沿 `?before=<min_id>` 向历史翻页补全本地无广告 115 影视库。
+    安全不倒退已有的 `last_message_id` 增量游标，遇空页或频道起点自动提前终止。
+    """
+    channels = [c for c in list_intel_channels(db_path) if int(c.get("enabled") or 0) == 1]
+    if not channels:
+        return {"ok": True, "mode": "backfill", "channels_polled": 0, "harvested_count": 0, "errors": {}}
+
+    opener = build_http_opener(proxy_url)
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
+    max_pages = max(1, min(60, int(pages_per_channel or 25)))
+
+    def _backfill_one(ch: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]], int, int, str]:
+        cid = ch["channel_id"]
+        collected: List[Dict[str, Any]] = []
+        newest_id = int(ch.get("last_message_id") or 0)
+        before_cursor = 0
+        pages_done = 0
+        try:
+            for page_idx in range(max_pages):
+                url = f"https://t.me/s/{urllib.parse.quote(cid)}"
+                if before_cursor > 0:
+                    url += f"?before={before_cursor}"
+                req = urllib.request.Request(url, headers={"User-Agent": ua})
+                with opener.open(req, timeout=timeout) as resp:
+                    page_html = resp.read().decode("utf-8", "ignore")
+
+                batch, page_max_id = extract_115_entries_from_tg_page(page_html, default_channel=cid)
+                if page_max_id > newest_id:
+                    newest_id = page_max_id
+                if batch:
+                    collected.extend(batch)
+                pages_done += 1
+
+                msg_ids = [int(m) for m in re.findall(rf'data-post="{re.escape(cid)}/(\d+)"', page_html)]
+                if not msg_ids:
+                    break
+                min_id = min(msg_ids)
+                if before_cursor > 0 and min_id >= before_cursor:
+                    break
+                before_cursor = min_id
+                if min_id <= 1:
+                    break
+                # 若前 3 页连续 0 条 115 链接，说明该频道不发直链 115，提前止损
+                if page_idx == 2 and not collected:
+                    break
+                if page_idx + 1 < max_pages:
+                    time.sleep(0.2)
+            return cid, collected, newest_id, pages_done, ""
+        except Exception as exc:
+            return cid, collected, newest_id, pages_done, str(exc)[:120]
+
+    all_collected: List[Dict[str, Any]] = []
+    ch_updates: List[Tuple[int, int, int, str]] = []
+    errors: Dict[str, str] = {}
+    pages_map: Dict[str, int] = {}
+    now_ts = int(time.time())
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(8, int(max_workers)))) as pool:
+        for cid, items, newest_id, pages_done, err in pool.map(_backfill_one, channels):
+            pages_map[cid] = pages_done
+            if err:
+                errors[cid] = err
+            if items:
+                all_collected.extend(items)
+            ch_updates.append((newest_id, now_ts, len(items), cid))
+
+    saved_count = _upsert_intel_entries(db_path, all_collected)
+    conn = sqlite3.connect(db_path, timeout=20)
+    try:
+        for newest_id, sync_ts, delta_cnt, cid in ch_updates:
+            conn.execute(
+                """
+                UPDATE pan115_intel_channels
+                SET last_message_id = MAX(last_message_id, ?),
+                    last_synced_at = ?,
+                    total_harvested = (
+                        SELECT COUNT(*) FROM pan115_intel_items WHERE channel_id = ?
+                    )
+                WHERE channel_id = ?
+                """,
+                (newest_id, sync_ts, cid, cid),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    return {
+        "ok": True,
+        "mode": "backfill",
+        "channels_polled": len(channels),
+        "harvested_count": saved_count,
+        "pages_by_channel": pages_map,
+        "errors": errors,
+        "stats": get_intel_stats(db_path),
+    }
+
+
+def prune_stale_dead_intel_items(db_path: str, dead_older_than_days: int = 30) -> int:
+    """清理超过指定天数的已确认失效死链，确保本地情报库常年保持轻巧高速。"""
+    ensure_intel_tables(db_path)
+    cutoff = int(time.time()) - max(1, int(dead_older_than_days or 30)) * 86400
+    conn = sqlite3.connect(db_path, timeout=20)
+    try:
+        cur = conn.execute(
+            "DELETE FROM pan115_intel_items WHERE alive_status = 'dead' AND verified_at > 0 AND verified_at < ?",
+            (cutoff,),
+        )
+        conn.commit()
+        return int(cur.rowcount or 0)
+    finally:
+        conn.close()
+
+
 def verify_single_115_share(
     share_code: str,
     receive_code: str = "",
@@ -915,3 +1035,221 @@ def save_115_share_to_drive(
     if not res.get("state"):
         raise RuntimeError(str(res.get("error") or res.get("msg") or "115 转存失败"))
     return {"ok": True, "share_code": sc, "target_cid": str(target_cid or "0"), "response": res}
+
+
+def _safe_fs_segment(name: str, fallback: str = "media") -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", str(name or "")).strip().strip(".")
+    return cleaned[:120] or fallback
+
+
+def _choose_auto_emby_subroot(strm_root: str, folder_or_title: str, video_names: Sequence[str]) -> str:
+    """优先复用用户 Emby 已挂载的二级分类目录（零新增库），不存在时自动回退至 `影视相关/新片速递`。"""
+    probe = f"{folder_or_title} {' '.join(video_names[:5])}"
+    is_series = bool(
+        len(video_names) >= 3
+        or re.search(r"(?:S\d{1,2}E\d{1,2}|Season\s*\d+|第\s*\d+\s*[季集]|EP\d{2}|全\d+集)", probe, re.I)
+    )
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]{2,}", folder_or_title))
+    is_hk_tw = bool(re.search(r"(?:港版|香港|台版|台湾|粤语|TVB|國粵|国粤)", probe, re.I))
+
+    candidates: List[str] = []
+    if is_series:
+        candidates = (
+            ["影视相关/华语剧集", "影视相关/国外高分剧集"]
+            if has_cjk
+            else ["影视相关/国外高分剧集", "影视相关/华语剧集"]
+        )
+    else:
+        if is_hk_tw:
+            candidates = ["影视相关/港台华语电影", "影视相关/内地华语电影", "影视相关/国外高分电影"]
+        elif has_cjk:
+            candidates = ["影视相关/内地华语电影", "影视相关/港台华语电影", "影视相关/国外高分电影"]
+        else:
+            candidates = ["影视相关/国外高分电影", "影视相关/内地华语电影"]
+
+    for rel in candidates:
+        if os.path.isdir(os.path.join(strm_root, rel)):
+            return rel
+    return "影视相关/新片速递"
+
+
+def _collect_115_videos_recursive(
+    cookie: str,
+    cid: str,
+    rel_prefix: str = "",
+    *,
+    max_depth: int = 4,
+    max_files: int = 300,
+    out: Optional[List[Dict[str, str]]] = None,
+) -> List[Dict[str, str]]:
+    from ..providers.pan115 import list_115_entries
+
+    acc = out if out is not None else []
+    if len(acc) >= max_files or max_depth < 0:
+        return acc
+    entries = list_115_entries(cookie, str(cid))
+    for item in entries or []:
+        if len(acc) >= max_files:
+            break
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        if item.get("is_dir"):
+            sub_cid = str(item.get("id") or item.get("cid") or "").strip()
+            if sub_cid and max_depth > 0:
+                next_prefix = f"{rel_prefix}/{_safe_fs_segment(name)}" if rel_prefix else _safe_fs_segment(name)
+                _collect_115_videos_recursive(
+                    cookie,
+                    sub_cid,
+                    next_prefix,
+                    max_depth=max_depth - 1,
+                    max_files=max_files,
+                    out=acc,
+                )
+        else:
+            low = name.lower()
+            pc = str(item.get("pick_code") or item.get("pc") or "").strip()
+            if pc and low.endswith(_VIDEO_EXTS):
+                acc.append({"name": name, "pick_code": pc, "rel_dir": rel_prefix})
+    return acc
+
+
+def trigger_emby_library_refresh(emby_url: str, emby_api_key: str, timeout: int = 8) -> bool:
+    """使用 X-Emby-Token 头通知 Emby 立即扫描入库（绝不将 api_key 拼入 URL）。"""
+    base = str(emby_url or "").strip().rstrip("/")
+    key = str(emby_api_key or "").strip()
+    if not (base and key):
+        return False
+    req = urllib.request.Request(
+        f"{base}/emby/Library/Refresh",
+        data=b"",
+        method="POST",
+        headers={"X-Emby-Token": key, "User-Agent": "115-Media-Hub-Pro/1.0"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return 200 <= int(getattr(resp, "status", 200) or 200) < 300
+
+
+def save_115_share_and_sync_emby(
+    *,
+    cookie: str,
+    share_code: str,
+    receive_code: str,
+    target_cid: str = "0",
+    strm_root: str = "",
+    strm_proxy_base_url: str = "",
+    strm_play_secret: str = "",
+    emby_url: str = "",
+    emby_api_key: str = "",
+    db_path: str = "",
+    title_hint: str = "",
+) -> Dict[str, Any]:
+    """一键极速闭环：转存 115 → 自动定位新增视频 → 秒生 HMAC 签名 STRM → 触发 Emby 刷新入库（约 3~5 秒可播）。"""
+    from ..core import sign_strm_play_query
+    from ..providers.pan115 import list_115_entries
+
+    t_cid = str(target_cid or "0").strip() or "0"
+    before_ids = set()
+    if strm_root:
+        try:
+            for it in list_115_entries(cookie, t_cid) or []:
+                eid = str(it.get("id") or it.get("fid") or it.get("cid") or "").strip()
+                if eid:
+                    before_ids.add(eid)
+        except Exception:
+            before_ids = set()
+
+    save_res = save_115_share_to_drive(cookie, share_code, receive_code, target_cid=t_cid)
+
+    strm_paths: List[str] = []
+    emby_refreshed = False
+    sync_note = ""
+
+    if strm_root and strm_play_secret:
+        try:
+            new_entries: List[Dict[str, Any]] = []
+            for attempt in range(2):
+                after_items = list_115_entries(cookie, t_cid) or []
+                new_entries = [
+                    it for it in after_items
+                    if str(it.get("id") or it.get("fid") or it.get("cid") or "").strip() not in before_ids
+                ]
+                if new_entries or attempt == 1:
+                    break
+                time.sleep(0.8)
+
+            videos: List[Dict[str, str]] = []
+            top_label = title_hint
+            for item in new_entries[:10]:
+                name = str(item.get("name") or "").strip()
+                if name and not top_label:
+                    top_label = name
+                if item.get("is_dir"):
+                    sub_cid = str(item.get("id") or item.get("cid") or "").strip()
+                    if sub_cid:
+                        _collect_115_videos_recursive(
+                            cookie,
+                            sub_cid,
+                            _safe_fs_segment(name),
+                            max_depth=4,
+                            max_files=300,
+                            out=videos,
+                        )
+                else:
+                    pc = str(item.get("pick_code") or item.get("pc") or "").strip()
+                    if pc and name.lower().endswith(_VIDEO_EXTS):
+                        folder = _safe_fs_segment(os.path.splitext(name)[0])
+                        videos.append({"name": name, "pick_code": pc, "rel_dir": folder})
+
+            if videos:
+                subroot = _choose_auto_emby_subroot(strm_root, top_label or videos[0]["name"], [v["name"] for v in videos])
+                base_u = str(strm_proxy_base_url or "").strip().rstrip("/")
+                written_rels: List[str] = []
+                for v in videos:
+                    pc = v["pick_code"]
+                    sig = sign_strm_play_query(strm_play_secret, "", pc)
+                    qs = urllib.parse.urlencode({"pickcode": pc, "sig": sig})
+                    play_url = f"{base_u}/strm/proxy?{qs}" if base_u else f"/strm/proxy?{qs}"
+                    stem = _safe_fs_segment(os.path.splitext(v["name"])[0])
+                    rel_dir = v["rel_dir"].strip("/")
+                    rel_strm = f"{subroot}/{rel_dir}/{stem}.strm" if rel_dir else f"{subroot}/{stem}.strm"
+                    abs_strm = os.path.join(strm_root, rel_strm)
+                    os.makedirs(os.path.dirname(abs_strm), exist_ok=True)
+                    tmp_p = abs_strm + ".tmp"
+                    with open(tmp_p, "w", encoding="utf-8") as sf:
+                        sf.write(play_url + "\n")
+                    os.replace(tmp_p, abs_strm)
+                    written_rels.append(rel_strm)
+                strm_paths = written_rels
+
+                if db_path and written_rels:
+                    try:
+                        conn = sqlite3.connect(db_path, timeout=15)
+                        try:
+                            for rp in written_rels:
+                                conn.execute(
+                                    "INSERT OR REPLACE INTO local_files (relative_path, scan_token) VALUES (?, 'intel_quick_save')",
+                                    (rp,),
+                                )
+                            conn.commit()
+                        finally:
+                            conn.close()
+                    except Exception:
+                        pass
+
+                if emby_url and emby_api_key:
+                    try:
+                        emby_refreshed = trigger_emby_library_refresh(emby_url, emby_api_key)
+                    except Exception as exc:
+                        sync_note = f"STRM 已生成但通知 Emby 刷新异常: {str(exc)[:100]}"
+            else:
+                sync_note = "已转存至 115，未在新入库顶层条目中检测到视频文件（可能已在网盘同名存在或为压缩包）"
+        except Exception as exc:
+            sync_note = f"已转存至 115，自动生 STRM 阶段异常: {str(exc)[:120]}"
+
+    save_res["strm_created"] = len(strm_paths)
+    save_res["strm_paths"] = strm_paths[:20]
+    save_res["emby_refreshed"] = emby_refreshed
+    if sync_note:
+        save_res["sync_note"] = sync_note
+    return save_res

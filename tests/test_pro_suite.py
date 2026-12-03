@@ -823,6 +823,87 @@ movie:
         self.assertEqual(len(sent_msgs), 1)
         self.assertEqual(sent_msgs[0][0], "123456")
 
+    def test_intel_save_and_sync_emby_plus_backfill_and_prune(self) -> None:
+        from app.services.pan115_intel_hub import (
+            ensure_intel_tables,
+            harvest_channels_backfill,
+            prune_stale_dead_intel_items,
+            save_115_share_and_sync_emby,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            sroot = os.path.join(td, "strm")
+            os.makedirs(os.path.join(sroot, "影视相关", "国外高分电影"), exist_ok=True)
+            db_p = os.path.join(td, "data.db")
+            ensure_intel_tables(db_p)
+
+            calls = {"n": 0}
+
+            def fake_list_115(cookie, cid):
+                calls["n"] += 1
+                if str(cid) == "999" and calls["n"] == 1:
+                    return [{"id": "old1", "name": "Old", "is_dir": True}]
+                if str(cid) == "999":
+                    return [
+                        {"id": "old1", "name": "Old", "is_dir": True},
+                        {"id": "dir_new", "name": "Dune Part Two (2024)", "is_dir": True},
+                    ]
+                if str(cid) == "dir_new":
+                    return [{"id": "vid1", "name": "Dune.Part.Two.2024.2160p.REMUX.mkv", "is_dir": False, "pick_code": "pc1234567890"}]
+                return []
+
+            emby_hits = []
+
+            def fake_emby_refresh(req, timeout=8):
+                self.assertEqual(req.get_header("X-emby-token"), "EMBY_KEY_TEST")
+                self.assertNotIn("api_key=", req.full_url)
+                emby_hits.append(req.full_url)
+                r = MagicMock()
+                r.status = 204
+                r.__enter__.return_value = r
+                return r
+
+            with patch("app.providers.pan115.list_115_entries", side_effect=fake_list_115), \
+                 patch("app.services.pan115_intel_hub.save_115_share_to_drive", return_value={"ok": True, "share_code": "swdune", "target_cid": "999"}), \
+                 patch("urllib.request.urlopen", side_effect=fake_emby_refresh):
+                res = save_115_share_and_sync_emby(
+                    cookie="UID=1",
+                    share_code="swdune",
+                    receive_code="abcd",
+                    target_cid="999",
+                    strm_root=sroot,
+                    strm_proxy_base_url="http://192.168.1.100:18080",
+                    strm_play_secret="test_secret_123",
+                    emby_url="http://192.168.1.100:8096",
+                    emby_api_key="EMBY_KEY_TEST",
+                    db_path=db_p,
+                    title_hint="Dune Part Two (2024)",
+                )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["strm_created"], 1)
+            self.assertTrue(res["emby_refreshed"])
+            self.assertEqual(len(emby_hits), 1)
+            strm_file = os.path.join(sroot, res["strm_paths"][0])
+            self.assertTrue(os.path.isfile(strm_file))
+            with open(strm_file, encoding="utf-8") as sf:
+                strm_body = sf.read().strip()
+            self.assertIn("pickcode=pc1234567890", strm_body)
+            self.assertIn("sig=", strm_body)
+
+            # 校验超期死链清理
+            import sqlite3 as _sq
+            import time as _t
+            conn = _sq.connect(db_p)
+            try:
+                conn.execute(
+                    "INSERT INTO pan115_intel_items (share_code, alive_status, verified_at) VALUES ('swdeadold', 'dead', ?)",
+                    (int(_t.time()) - 40 * 86400,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            self.assertEqual(prune_stale_dead_intel_items(db_p, 30), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

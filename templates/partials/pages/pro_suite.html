@@ -73,6 +73,7 @@
                 </div>
                 <div class="flex flex-wrap gap-2">
                     <button type="button" onclick="window.ProSuiteUI.harvestIntelNow()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">📡 立即抓取全频道今日新片</button>
+                    <button type="button" onclick="window.ProSuiteUI.harvestIntelBackfill()" class="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-semibold">📚 深度补全历史库</button>
                     <button type="button" onclick="window.ProSuiteUI.toggleChannelDrawer()" class="px-3.5 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white font-semibold">⚙️ 管理无感频道源</button>
                 </div>
             </div>
@@ -579,13 +580,24 @@
             },
             async harvestIntelNow() {
                 this.notify('正在后台并发增量抓取 18+ 个 115 频道最新资源并去广告入库...');
-                const r = await this.api('/api/pro/intel/harvest', { method: 'POST', body: JSON.stringify({ pages_per_channel: 2 }) });
+                const r = await this.api('/api/pro/intel/harvest', { method: 'POST', body: JSON.stringify({ mode: 'incremental', pages_per_channel: 2 }) });
                 if (r.ok) {
                     this.notify(`抓取完成：轮询 ${r.channels_polled} 个频道，净化入库 ${r.harvested_count} 条资源！`);
                     await this.loadProOverview();
                     await this.searchIntel();
                 } else {
                     this.notify(r.msg || '抓取失败');
+                }
+            },
+            async harvestIntelBackfill() {
+                this.notify('正在深度翻页回溯全频道历史 115 资源并去广告入库（约需 30~90 秒，请稍候）...');
+                const r = await this.api('/api/pro/intel/harvest', { method: 'POST', body: JSON.stringify({ mode: 'backfill', pages_per_channel: 25 }) });
+                if (r.ok) {
+                    this.notify(`📚 历史回溯完成：轮询 ${r.channels_polled} 个频道，本次新入库 ${r.harvested_count} 条，当前总库 ${r.stats ? r.stats.total_items : 0} 条！`);
+                    await this.loadProOverview();
+                    await this.searchIntel();
+                } else {
+                    this.notify(r.msg || '历史回溯失败');
                 }
             },
             async searchIntel(opts = {}) {
@@ -662,7 +674,7 @@
                                 ${samples ? `<div class="rounded-lg bg-slate-900/90 p-2 space-y-0.5">${samples}</div>` : ''}
                             </div>
                             <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
-                                <button type="button" data-sc="${sc}" data-pw="${pw}" onclick="window.ProSuiteUI.saveIntelItem(this.dataset.sc, this.dataset.pw)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">📥 一键转存 115</button>
+                                <button type="button" data-sc="${sc}" data-pw="${pw}" data-title="${title}" onclick="window.ProSuiteUI.saveIntelItem(this.dataset.sc, this.dataset.pw, this.dataset.title)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">📥 转存115并秒刷Emby</button>
                                 <button type="button" data-url="${url}" onclick="window.ProSuiteUI.quickShareStrm(this.dataset.url)" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold">⚡ 免转存秒生STRM</button>
                                 <button type="button" data-sc="${sc}" data-pw="${pw}" onclick="window.ProSuiteUI.verifySingleCard(this.dataset.sc, this.dataset.pw)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200">🔍 验活</button>
                                 <a href="${safeHref}" target="_blank" rel="noopener noreferrer" class="ml-auto text-sky-400 hover:underline font-mono">${sc}${pw ? ` (${pw})` : ''} ↗</a>
@@ -689,10 +701,20 @@
                     await this.searchIntel();
                 }
             },
-            async saveIntelItem(sc, pw) {
+            async saveIntelItem(sc, pw, title = '') {
                 const cid = document.getElementById('pro-intel-save-cid').value.trim() || '0';
-                const r = await this.api('/api/pro/intel/save', { method: 'POST', body: JSON.stringify({ share_code: sc, receive_code: pw, target_cid: cid }) });
-                this.notify(r.ok ? `🎉 转存成功！已保存至目录 CID=${cid}` : (r.msg || '转存失败'));
+                this.notify('正在转存至 115 并自动生成签名 STRM、刷新 Emby...');
+                const r = await this.api('/api/pro/intel/save', {
+                    method: 'POST',
+                    body: JSON.stringify({ share_code: sc, receive_code: pw, target_cid: cid, title, auto_sync_emby: true }),
+                });
+                if (r.ok) {
+                    const strmN = Number(r.strm_created || 0);
+                    const embyTxt = r.emby_refreshed ? '并已通知 Emby 刷新，约 3~5 秒即可播放！' : '';
+                    this.notify(strmN > 0 ? `🎉 转存成功！秒生 ${strmN} 个 STRM ${embyTxt}` : `🎉 已转存至 115 目录 CID=${cid}${r.sync_note ? '（' + r.sync_note + '）' : ''}`);
+                } else {
+                    this.notify(r.msg || '转存失败');
+                }
             },
             async quickShareStrm(shareUrl) {
                 const r = await this.api('/api/pro/share-strm/generate', { method: 'POST', body: JSON.stringify({ share_url: shareUrl }) });
