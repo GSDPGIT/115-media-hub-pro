@@ -107,6 +107,7 @@ SENSITIVE_PRO_KEYS = (
     "hdhive_credential",
     "assrt_token",
     "dandan_app_secret",
+    "asr_api_key",
 )
 
 ALLOWED_PRO_CONFIG_KEYS = frozenset(
@@ -133,6 +134,8 @@ ALLOWED_PRO_CONFIG_KEYS = frozenset(
         "pansou_url",
         "danmu_api_base",
         "dandan_app_id",
+        "asr_api_base",
+        "asr_model",
         "intel_auto_harvest",
         "intel_harvest_hours",
         "sync_guard_enabled",

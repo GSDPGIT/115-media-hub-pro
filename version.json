@@ -1,8 +1,8 @@
 {
-  "version": "0.17.1",
-  "buildDate": "2026-12-03T23:36:00+08:00",
+  "version": "0.18.0",
+  "buildDate": "2026-12-04T01:15:00+08:00",
   "notes": [
-    "发布 0.17.1：新增一键转存 115 自动生成签名 STRM 并秒刷 Emby（3~5 秒开播）、全频道深度历史回溯抓取、超期死链自动清理，以及 Telegram Bot 代理与直发 115 链接极速转存支持"
+    "发布 0.18.0：TG 搜片结果新增内联一键转存刷Emby/免转存秒生STRM按钮；自动清理旧菜单并注册TG命令；支持全历史断点续爬扩容万级115资源库；新增DeepSeek本地外语字幕一键双语精翻刷Emby、云端音频转写翻译及实时同声传译配音台"
   ],
   "changelogUrl": "https://github.com/GSDPGIT/115-media-hub-pro/commits/main",
   "projectUrl": "https://github.com/GSDPGIT/115-media-hub-pro"

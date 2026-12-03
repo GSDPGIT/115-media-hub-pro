@@ -469,8 +469,10 @@ async def startup() -> None:
                     if cfg.get("tg_proxy_enabled") and cfg.get("tg_proxy_host") and cfg.get("tg_proxy_port"):
                         proxy_u = f"{cfg.get('tg_proxy_protocol', 'http')}://{cfg.get('tg_proxy_host')}:{cfg.get('tg_proxy_port')}"
                     await asyncio.to_thread(harvest_channels_incremental, DB_PATH, proxy_u, 2, 5)
-                    from .services.pan115_intel_hub import prune_stale_dead_intel_items
+                    from .services.pan115_intel_hub import harvest_channels_backfill, prune_stale_dead_intel_items
 
+                    # 若仍有活跃频道未完成历史搬空，后台温和断点续爬 25 页，持续把几万条全历史搬入本地库
+                    await asyncio.to_thread(harvest_channels_backfill, DB_PATH, proxy_u, 25, 4, 14, True)
                     await asyncio.to_thread(prune_stale_dead_intel_items, DB_PATH, 30)
             except asyncio.CancelledError:
                 raise
@@ -485,9 +487,10 @@ async def startup() -> None:
             await asyncio.sleep(hours * 3600)
 
     async def pro_tg_bot_command_watcher() -> None:
-        from .services.tg_poster_bot import poll_telegram_bot_commands_once
+        from .services.tg_poster_bot import poll_telegram_bot_commands_once, sync_telegram_bot_commands
 
         await asyncio.sleep(18)
+        synced_token = ""
         while True:
             try:
                 cfg = get_config()
@@ -504,6 +507,12 @@ async def startup() -> None:
                     proxy_u = ""
                     if cfg.get("tg_proxy_enabled") and cfg.get("tg_proxy_host") and cfg.get("tg_proxy_port"):
                         proxy_u = f"{cfg.get('tg_proxy_protocol', 'http')}://{cfg.get('tg_proxy_host')}:{cfg.get('tg_proxy_port')}"
+                    if tk != synced_token:
+                        try:
+                            await asyncio.to_thread(sync_telegram_bot_commands, tk, proxy_u)
+                            synced_token = tk
+                        except Exception:
+                            pass
                     from .services.emby_302_proxy import resolve_emby_server_config
 
                     e_url, e_key = resolve_emby_server_config(pro, cfg)

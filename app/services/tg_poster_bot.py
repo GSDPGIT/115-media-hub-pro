@@ -171,8 +171,9 @@ def send_telegram_photo_or_text(
     photo_bytes: Optional[bytes] = None,
     timeout: int = 15,
     proxy_url: str = "",
+    reply_markup: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """向 Telegram 指定管理员/频道发送带合成海报封面的通知（无图时自动降级发送富文本）。"""
+    """向 Telegram 指定管理员/频道发送带合成海报封面的通知（支持内联键盘按钮，无图时自动降级发送富文本）。"""
     token = bot_token.strip()
     cid = str(chat_id).strip()
     if not token or not cid:
@@ -181,7 +182,10 @@ def send_telegram_photo_or_text(
     if photo_bytes:
         boundary = "----115MediaHubProBoundary7MA4YWxkTrZu0gW"
         parts: List[bytes] = []
-        for k, v in [("chat_id", cid), ("caption", caption[:1024]), ("parse_mode", "HTML")]:
+        fields = [("chat_id", cid), ("caption", caption[:1024]), ("parse_mode", "HTML")]
+        if reply_markup:
+            fields.append(("reply_markup", json.dumps(reply_markup, ensure_ascii=False)))
+        for k, v in fields:
             parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8"))
         parts.append(
             f'--{boundary}\r\nContent-Disposition: form-data; name="photo"; filename="notify.jpg"\r\nContent-Type: image/jpeg\r\n\r\n'.encode("utf-8")
@@ -195,7 +199,10 @@ def send_telegram_photo_or_text(
             headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
         )
     else:
-        body = urllib.parse.urlencode({"chat_id": cid, "text": caption[:4000], "parse_mode": "HTML"}).encode("utf-8")
+        payload_dict: Dict[str, Any] = {"chat_id": cid, "text": caption[:4000], "parse_mode": "HTML"}
+        if reply_markup:
+            payload_dict["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
+        body = urllib.parse.urlencode(payload_dict).encode("utf-8")
         req = urllib.request.Request(
             f"https://api.telegram.org/bot{token}/sendMessage",
             data=body,
@@ -209,6 +216,51 @@ def send_telegram_photo_or_text(
             return json.loads(resp.read().decode("utf-8", "ignore"))
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", "ignore"))
+
+
+DEFAULT_TG_BOT_COMMANDS: List[Dict[str, str]] = [
+    {"command": "search", "description": "🔎 搜全网115资源（带一键转存按钮）"},
+    {"command": "save", "description": "📥 转存115链接并3~5秒刷新Emby"},
+    {"command": "translate", "description": "🌐 查看AI字幕翻译状态与外挂字幕"},
+    {"command": "status", "description": "💎 查看情报库规模与系统运行状态"},
+    {"command": "help", "description": "📖 使用指南与直接粘贴115链接说明"},
+]
+
+
+def _tg_api_post_json(bot_token: str, method: str, payload: Dict[str, Any], proxy_url: str = "", timeout: int = 12) -> Dict[str, Any]:
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{bot_token.strip()}/{method}",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    if proxy_url:
+        from ..http_utils import build_http_opener
+
+        with build_http_opener(proxy_url).open(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", "ignore"))
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "ignore"))
+
+
+def sync_telegram_bot_commands(bot_token: str, proxy_url: str = "", timeout: int = 12) -> Dict[str, Any]:
+    """清理 Telegram Bot 遗留的所有失效旧菜单命令，并注册当前 115 Media Hub Pro 的有效菜单命令。"""
+    tk = str(bot_token or "").strip()
+    if not tk:
+        return {"ok": False, "msg": "缺少 Bot Token"}
+    for scope in ({"type": "default"}, {"type": "all_private_chats"}, {"type": "all_group_chats"}):
+        try:
+            _tg_api_post_json(tk, "deleteMyCommands", {"scope": scope}, proxy_url=proxy_url, timeout=timeout)
+        except Exception:
+            pass
+    res = _tg_api_post_json(
+        tk,
+        "setMyCommands",
+        {"commands": DEFAULT_TG_BOT_COMMANDS, "scope": {"type": "default"}},
+        proxy_url=proxy_url,
+        timeout=timeout,
+    )
+    return {"ok": bool(res.get("ok")), "commands_count": len(DEFAULT_TG_BOT_COMMANDS), "response": res}
 
 
 def omni_search_resources(
@@ -399,7 +451,11 @@ def poll_telegram_bot_commands_once(
     finally:
         conn.close()
 
-    params: Dict[str, Any] = {"limit": 10, "timeout": 0}
+    params: Dict[str, Any] = {
+        "limit": 10,
+        "timeout": 0,
+        "allowed_updates": json.dumps(["message", "callback_query"]),
+    }
     if offset > 0:
         params["offset"] = offset
     url = f"https://api.telegram.org/bot{tk}/getUpdates?{urllib.parse.urlencode(params)}"
@@ -417,6 +473,7 @@ def poll_telegram_bot_commands_once(
     user_list = list(allowed_user_ids or [])
     handled = 0
     now_ts = int(time.time())
+    _send_kw = {"proxy_url": proxy_url} if proxy_url else {}
 
     for upd in data.get("result") or []:
         uid = int(upd.get("update_id") or 0)
@@ -436,11 +493,131 @@ def poll_telegram_bot_commands_once(
         finally:
             conn.close()
 
+        # 优先处理 Inline Keyboard 一键转存 / 秒生 STRM 按钮回调
+        cb = upd.get("callback_query")
+        if isinstance(cb, dict):
+            cb_id = str(cb.get("id") or "")
+            cb_data = str(cb.get("data") or "").strip()
+            cb_msg = cb.get("message") or {}
+            cb_chat = cb_msg.get("chat") or {}
+            cb_from = cb.get("from") or {}
+            synth_msg = {"chat": cb_chat, "from": cb_from}
+            if not _is_authorized_tg_sender(synth_msg, auth_cid, user_list):
+                try:
+                    _tg_api_post_json(tk, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "无权限操作"}, proxy_url=proxy_url)
+                except Exception:
+                    pass
+                conn = sqlite3.connect(db_path, timeout=15)
+                try:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO pro_tg_bot_updates(bot_hash, update_id, status, attempts, last_error, updated_at) VALUES (?, ?, 'ignored', 1, '', ?)",
+                        (bot_hash, uid, now_ts),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+                continue
+
+            attempt_no = prev_attempts + 1
+            try:
+                if cb_data.startswith("save:"):
+                    if not allow_save_command:
+                        _tg_api_post_json(tk, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "未开启网盘写入权限"}, proxy_url=proxy_url)
+                    else:
+                        sc = cb_data.split(":", 1)[1].strip()
+                        from .pan115_intel_hub import lookup_intel_item_by_code, save_115_share_and_sync_emby
+
+                        item_rec = lookup_intel_item_by_code(db_path, sc) or {}
+                        pw = str(item_rec.get("receive_code") or "")
+                        t_hint = str(item_rec.get("clean_title") or "")
+                        try:
+                            _tg_api_post_json(tk, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "⏳ 正在转存 115 并刷新 Emby..."}, proxy_url=proxy_url)
+                        except Exception:
+                            pass
+                        sres = save_115_share_and_sync_emby(
+                            cookie=cookie_115,
+                            share_code=sc,
+                            receive_code=pw,
+                            target_cid=default_save_cid,
+                            strm_root=strm_root,
+                            strm_proxy_base_url=strm_proxy_base_url,
+                            strm_play_secret=strm_play_secret,
+                            emby_url=emby_url,
+                            emby_api_key=emby_api_key,
+                            db_path=db_path,
+                            title_hint=t_hint,
+                        )
+                        strm_n = int(sres.get("strm_created") or 0)
+                        emby_ok = bool(sres.get("emby_refreshed"))
+                        extra = f"\n⚡ 已秒生 <b>{strm_n}</b> 个 STRM" + (" 并通知 Emby 刷新，约 3~5 秒即可播放！" if emby_ok else "") if strm_n > 0 else ""
+                        send_telegram_photo_or_text(
+                            tk,
+                            auth_cid,
+                            f"🎉 <b>一键转存成功！</b>\n🎬 {html.escape(t_hint or sc)}{extra}",
+                            **_send_kw,
+                        )
+                elif cb_data.startswith("strm:"):
+                    sc = cb_data.split(":", 1)[1].strip()
+                    from .pan115_intel_hub import lookup_intel_item_by_code, trigger_emby_library_refresh
+                    from .share_strm import generate_strm_from_share
+
+                    item_rec = lookup_intel_item_by_code(db_path, sc) or {}
+                    s_url = str(item_rec.get("share_url") or f"https://115cdn.com/s/{sc}")
+                    t_hint = str(item_rec.get("clean_title") or sc)
+                    try:
+                        _tg_api_post_json(tk, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "⚡ 正在免转存秒生 STRM..."}, proxy_url=proxy_url)
+                    except Exception:
+                        pass
+                    gres = generate_strm_from_share(
+                        share_url=s_url,
+                        cookie=cookie_115,
+                        output_dir=os.path.join(strm_root or "/app/strm", "影视相关", "分享免转存"),
+                        base_play_url=(strm_proxy_base_url or "http://192.168.1.100:18080"),
+                        grant_db_path=db_path,
+                    )
+                    if emby_url and emby_api_key:
+                        try:
+                            trigger_emby_library_refresh(emby_url, emby_api_key)
+                        except Exception:
+                            pass
+                    send_telegram_photo_or_text(
+                        tk,
+                        auth_cid,
+                        f"⚡ <b>免转存秒生 STRM 完成！</b>\n🎬 {html.escape(t_hint)}\n生成 <b>{int(gres.get('strm_count') or 0)}</b> 个 STRM 并已触发 Emby 刷新！",
+                        **_send_kw,
+                    )
+                conn = sqlite3.connect(db_path, timeout=15)
+                try:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO pro_tg_bot_updates(bot_hash, update_id, status, attempts, last_error, updated_at) VALUES (?, ?, 'completed', ?, '', ?)",
+                        (bot_hash, uid, attempt_no, int(time.time())),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+                handled += 1
+            except Exception as exc:
+                next_status = "dead_letter" if attempt_no >= max(1, int(max_retries)) else "retryable"
+                conn = sqlite3.connect(db_path, timeout=15)
+                try:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO pro_tg_bot_updates(bot_hash, update_id, status, attempts, last_error, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                        (bot_hash, uid, next_status, attempt_no, str(exc)[:180], int(time.time())),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+                try:
+                    send_telegram_photo_or_text(tk, auth_cid, f"⚠️ 按钮执行失败：{html.escape(str(exc)[:160])}", **_send_kw)
+                except Exception:
+                    pass
+            continue
+
         msg = upd.get("message") or {}
         text = str(msg.get("text") or "").strip()
         is_direct_115_link = bool(
             allow_save_command
-            and re.search(r"https?://(?:115cdn\.com|share\.115\.com|115\.com|anxia\.com)/s/[A-Za-z0-9]{8,20}", text, re.I)
+            and re.search(r"https?://(?:115cdn\.com|115cdn\.net|115vod\.com|share\.115\.com|115\.com|anxia\.com)/s/[A-Za-z0-9]{8,20}", text, re.I)
         )
 
         if (not text.startswith("/") and not is_direct_115_link) or not _is_authorized_tg_sender(msg, auth_cid, user_list):
@@ -456,65 +633,101 @@ def poll_telegram_bot_commands_once(
             continue
 
         attempt_no = prev_attempts + 1
-        _send_kw = {"proxy_url": proxy_url} if proxy_url else {}
         try:
-            if text.startswith(("/search ", "/s ")):
-                kw = text.split(None, 1)[1].strip()
-                from .pan115_intel_hub import search_115_intel
-
-                res = search_115_intel(
-                    db_path=db_path,
-                    keyword=kw,
-                    live_remote=True,
-                    auto_verify_top=5,
-                    cookie=cookie_115,
-                    proxy_url=proxy_url,
-                    limit=5,
-                )
-                items = res.get("items") or []
-                if not items:
-                    send_telegram_photo_or_text(tk, auth_cid, f"🔎 未检索到 <b>{html.escape(kw)}</b> 的有效 115 资源", **_send_kw)
+            if text.startswith(("/search", "/s ")):
+                parts = text.split(None, 1)
+                kw = parts[1].strip() if len(parts) > 1 else ""
+                if not kw:
+                    send_telegram_photo_or_text(tk, auth_cid, "🔎 用法：<code>/search 剧名或电影名</code>（如 <code>/search 庆余年</code>），搜到后直接点下方按钮即可一键转存并在 Emby 播放！", **_send_kw)
                 else:
-                    lines = [f"🔎 <b>{html.escape(kw)} · 实时验活结果</b>"]
-                    for idx, it in enumerate(items[:5], 1):
-                        st = "✅存活" if it.get("alive_status") == "valid" else "⏳待验"
-                        gb = f" · {it['total_gb']}GB" if it.get("total_gb") else ""
-                        lines.append(
-                            f"{idx}. <b>{html.escape(it['clean_title'][:50])}</b> [{st}{gb}]\n"
-                            f"<code>{html.escape(it['share_url'])}</code>"
-                        )
-                    send_telegram_photo_or_text(tk, auth_cid, "\n\n".join(lines), **_send_kw)
+                    from .pan115_intel_hub import search_115_intel
 
-            elif text.startswith("/save ") or is_direct_115_link:
+                    res = search_115_intel(
+                        db_path=db_path,
+                        keyword=kw,
+                        live_remote=True,
+                        auto_verify_top=5,
+                        cookie=cookie_115,
+                        proxy_url=proxy_url,
+                        limit=5,
+                    )
+                    items = res.get("items") or []
+                    if not items:
+                        send_telegram_photo_or_text(tk, auth_cid, f"🔎 未检索到 <b>{html.escape(kw)}</b> 的有效 115 资源", **_send_kw)
+                    else:
+                        lines = [f"🔎 <b>{html.escape(kw)} · 实时验活结果（点下方按钮一键入库播放）</b>"]
+                        kb_rows: List[List[Dict[str, str]]] = []
+                        for idx, it in enumerate(items[:5], 1):
+                            st = "✅存活" if it.get("alive_status") == "valid" else ("❌失效" if it.get("alive_status") == "dead" else "⏳待验")
+                            gb = f" · {it['total_gb']}GB" if it.get("total_gb") else ""
+                            res_tag = f" · {it['resolution']}" if it.get("resolution") else ""
+                            sc = str(it.get("share_code") or "")
+                            lines.append(
+                                f"{idx}. <b>{html.escape(it['clean_title'][:44])}</b> [{st}{res_tag}{gb}]\n"
+                                f"<code>{html.escape(it['share_url'])}</code>"
+                            )
+                            if sc and it.get("alive_status") != "dead":
+                                kb_rows.append([
+                                    {"text": f"📥 #{idx} 一键转存刷Emby", "callback_data": f"save:{sc}"},
+                                    {"text": f"⚡ #{idx} 免转存秒生STRM", "callback_data": f"strm:{sc}"},
+                                ])
+                        markup = {"inline_keyboard": kb_rows} if kb_rows else None
+                        send_telegram_photo_or_text(
+                            tk,
+                            auth_cid,
+                            "\n\n".join(lines),
+                            **({"reply_markup": markup} if markup else {}),
+                            **_send_kw,
+                        )
+
+            elif text.startswith("/save") or is_direct_115_link:
                 if not allow_save_command:
                     send_telegram_photo_or_text(tk, auth_cid, "🔒 网盘写入指令 `/save` 默认已禁用，请在「旗舰增强工坊」安全设置中显式开启。", **_send_kw)
                 else:
-                    raw_link = text.split(None, 1)[1].strip() if text.startswith("/save ") else text
-                    from .pan115_intel_hub import save_115_share_and_sync_emby
-                    from .share_strm import parse_115_share_link
+                    parts = text.split(None, 1)
+                    raw_link = (parts[1].strip() if len(parts) > 1 else "") if text.startswith("/save") else text
+                    if not raw_link:
+                        send_telegram_photo_or_text(tk, auth_cid, "📥 用法：<code>/save https://115cdn.com/s/xxx?password=xxxx</code>，或者直接把 115 分享链接发给我即可！", **_send_kw)
+                    else:
+                        from .pan115_intel_hub import save_115_share_and_sync_emby
+                        from .share_strm import parse_115_share_link
 
-                    sc, pw = parse_115_share_link(raw_link)
-                    sres = save_115_share_and_sync_emby(
-                        cookie=cookie_115,
-                        share_code=sc,
-                        receive_code=pw,
-                        target_cid=default_save_cid,
-                        strm_root=strm_root,
-                        strm_proxy_base_url=strm_proxy_base_url,
-                        strm_play_secret=strm_play_secret,
-                        emby_url=emby_url,
-                        emby_api_key=emby_api_key,
-                        db_path=db_path,
-                    )
-                    strm_n = int(sres.get("strm_created") or 0)
-                    emby_ok = bool(sres.get("emby_refreshed"))
-                    extra = f"\n⚡ 已自动生成 <b>{strm_n}</b> 个 STRM" + (" 并通知 Emby 刷新，约 3~5 秒即可播放！" if emby_ok else "") if strm_n > 0 else ""
-                    send_telegram_photo_or_text(
-                        tk,
-                        auth_cid,
-                        f"📥 <b>转存成功！</b>\n已保存 <code>{html.escape(sc)}</code> 至目录 CID={html.escape(default_save_cid)}{extra}",
-                        **_send_kw,
-                    )
+                        sc, pw = parse_115_share_link(raw_link)
+                        sres = save_115_share_and_sync_emby(
+                            cookie=cookie_115,
+                            share_code=sc,
+                            receive_code=pw,
+                            target_cid=default_save_cid,
+                            strm_root=strm_root,
+                            strm_proxy_base_url=strm_proxy_base_url,
+                            strm_play_secret=strm_play_secret,
+                            emby_url=emby_url,
+                            emby_api_key=emby_api_key,
+                            db_path=db_path,
+                        )
+                        strm_n = int(sres.get("strm_created") or 0)
+                        emby_ok = bool(sres.get("emby_refreshed"))
+                        extra = f"\n⚡ 已自动生成 <b>{strm_n}</b> 个 STRM" + (" 并通知 Emby 刷新，约 3~5 秒即可播放！" if emby_ok else "") if strm_n > 0 else ""
+                        send_telegram_photo_or_text(
+                            tk,
+                            auth_cid,
+                            f"📥 <b>转存成功！</b>\n已保存 <code>{html.escape(sc)}</code> 至目录 CID={html.escape(default_save_cid)}{extra}",
+                            **_send_kw,
+                        )
+
+            elif text.startswith("/translate"):
+                from .subtitle_engine import list_translatable_local_subtitles
+
+                scan_sub = list_translatable_local_subtitles(strm_root or "/app/strm", limit=8)
+                cnt = int(scan_sub.get("count") or 0)
+                preview = "\n".join(f"• <code>{html.escape(it['rel_path'][:65])}</code>" for it in (scan_sub.get("items") or [])[:5])
+                msg_tr = (
+                    f"🌐 <b>DeepSeek AI 字幕翻译中心</b>\n"
+                    f"• 待翻译外挂外语字幕：<b>{cnt}</b> 个\n"
+                    + (f"{preview}\n\n" if preview else "• 当前目录未发现缺中文译本的外挂英文字幕\n\n")
+                    + "请打开 Web 面板「旗舰增强工坊 → AI 字幕与语音翻译」一键精翻或实时同传。"
+                )
+                send_telegram_photo_or_text(tk, auth_cid, msg_tr, **_send_kw)
 
             elif text.startswith("/status"):
                 from .pan115_intel_hub import get_intel_stats
@@ -523,9 +736,20 @@ def poll_telegram_bot_commands_once(
                 reply = (
                     f"💎 <b>115 Media Hub Pro 运行状态</b>\n"
                     f"• 115 Cookie：{'✅ 已就绪' if cookie_115 else '❌ 未配置'}\n"
-                    f"• 情报库沉淀：{st['total_items']} 条（4K: {st['items_4k']} 条 / 启用频道: {st['enabled_channels']} 个）"
+                    f"• 情报库沉淀：<b>{st['total_items']}</b> 条（4K: {st['items_4k']} 条 / 启用频道: {st['enabled_channels']} 个）"
                 )
                 send_telegram_photo_or_text(tk, auth_cid, reply, **_send_kw)
+
+            elif text.startswith(("/help", "/start")):
+                help_txt = (
+                    "📖 <b>115 Media Hub Pro 遥控指令</b>\n\n"
+                    "• <code>/search 片名</code> — 搜全网 115 资源并自动验活，<b>直接点按钮一键转存刷 Emby</b>\n"
+                    "• <code>/save 115链接</code> — 转存到 115、自动生成签名 STRM 并 3~5 秒刷新 Emby\n"
+                    "• <b>直接粘贴 115 链接</b> — 无需命令前缀，自动极速转存并刷新 Emby\n"
+                    "• <code>/translate</code> — 查看 DeepSeek AI 待翻译外语字幕列表\n"
+                    "• <code>/status</code> — 查看系统与情报库实时规模"
+                )
+                send_telegram_photo_or_text(tk, auth_cid, help_txt, **_send_kw)
 
             # 严格仅在指令业务与通知发送均无异常后标记 completed
             conn = sqlite3.connect(db_path, timeout=15)

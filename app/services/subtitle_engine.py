@@ -233,7 +233,8 @@ def translate_srt_with_llm(
             res_json = json.loads(resp.read().decode("utf-8", "ignore"))
         content = (((res_json.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
         content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip(), flags=re.I)
-        parsed_arr = json.loads(content)
+        arr_m = re.search(r"\[.*\]", content, re.S)
+        parsed_arr = json.loads(arr_m.group(0) if arr_m else content)
         if isinstance(parsed_arr, list):
             for entry in parsed_arr:
                 if isinstance(entry, dict) and "id" in entry and "zh" in entry:
@@ -253,3 +254,247 @@ def translate_srt_with_llm(
         "bilingual": bilingual,
         "srt": "\n\n".join(out_parts) + "\n",
     }
+
+
+def _ass_time_to_srt(ts: str) -> str:
+    m = re.match(r"(\d+):(\d{2}):(\d{2})\.(\d{1,3})", str(ts or "").strip())
+    if not m:
+        return "00:00:00,000"
+    h, mi, s, frac = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
+    ms = int(frac.ljust(3, "0")[:3])
+    return f"{h:02d}:{mi:02d}:{s:02d},{ms:03d}"
+
+
+def convert_ass_to_srt(ass_text: str) -> str:
+    """将常见 .ass/.ssa 外挂字幕提取为标准 .srt 格式，方便喂给 DeepSeek 双语精翻。"""
+    cues: List[str] = []
+    idx = 0
+    for line in str(ass_text or "").splitlines():
+        if not line.startswith("Dialogue:"):
+            continue
+        parts = line[9:].split(",", 9)
+        if len(parts) < 10:
+            continue
+        t1 = _ass_time_to_srt(parts[1])
+        t2 = _ass_time_to_srt(parts[2])
+        raw_txt = re.sub(r"\{[^}]*\}", "", parts[9])
+        raw_txt = raw_txt.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ").strip()
+        if not raw_txt:
+            continue
+        idx += 1
+        cues.append(f"{idx}\n{t1} --> {t2}\n{raw_txt}")
+    return "\n\n".join(cues) + ("\n" if cues else "")
+
+
+def _read_text_auto_encoding(filepath: str) -> str:
+    with open(filepath, "rb") as f:
+        raw = f.read()
+    for enc in ("utf-8-sig", "utf-8", "utf-16", "gb18030", "latin-1"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", "ignore")
+
+
+def list_translatable_local_subtitles(strm_root: str, limit: int = 100) -> Dict[str, Any]:
+    """扫描受管 STRM 目录中已存在外挂外语字幕（.srt/.ass/.vtt）但尚未生成 .zh.srt 的影片。"""
+    if not os.path.isdir(strm_root):
+        return {"ok": False, "msg": f"目录不存在: {strm_root}", "count": 0, "items": []}
+    found: List[Dict[str, Any]] = []
+    max_items = max(1, min(300, int(limit or 100)))
+    for root, _dirs, files in os.walk(strm_root):
+        files_low = {f.lower() for f in files}
+        for fn in sorted(files):
+            low = fn.lower()
+            if not low.endswith((".srt", ".ass", ".ssa", ".vtt")):
+                continue
+            full_p = os.path.join(root, fn)
+            if _is_chinese_sidecar_subtitle(full_p, low):
+                continue
+            stem_base = re.sub(r"\.(?:en|eng|english|ja|jp|jpn|ko|kor|fr|de|es|ru)$", "", os.path.splitext(fn)[0], flags=re.I)
+            if f"{stem_base.lower()}.zh.srt" in files_low:
+                continue
+            rel_p = os.path.relpath(full_p, strm_root).replace("\\", "/")
+            found.append({
+                "rel_path": rel_p,
+                "filename": fn,
+                "size_kb": round(os.path.getsize(full_p) / 1024, 1),
+            })
+            if len(found) >= max_items:
+                return {"ok": True, "count": len(found), "items": found}
+    return {"ok": True, "count": len(found), "items": found}
+
+
+def translate_local_subtitle_file(
+    *,
+    strm_root: str,
+    rel_sub_path: str,
+    api_base: str,
+    api_key: str,
+    model: str,
+    bilingual: bool = True,
+    emby_url: str = "",
+    emby_api_key: str = "",
+    max_cues: int = 1200,
+) -> Dict[str, Any]:
+    """安全翻译受管 STRM 目录内的单个外挂外语字幕并生成同目录 `.zh.srt`（自动触发 Emby 刷新）。"""
+    root_real = os.path.realpath(strm_root)
+    rel_clean = str(rel_sub_path or "").strip().lstrip("/\\")
+    if not rel_clean:
+        raise ValueError("请指定需要翻译的外挂字幕相对路径")
+    target_real = os.path.realpath(os.path.join(root_real, rel_clean))
+    if os.path.commonpath([root_real, target_real]) != root_real or not os.path.isfile(target_real):
+        raise ValueError("安全边界拦截：字幕路径不存在或超出受管 STRM 目录")
+
+    raw_text = _read_text_auto_encoding(target_real)
+    low = target_real.lower()
+    if low.endswith((".ass", ".ssa")):
+        srt_input = convert_ass_to_srt(raw_text)
+    elif low.endswith(".vtt"):
+        srt_input = re.sub(r"^WEBVTT[^\n]*\n+", "", raw_text, flags=re.I)
+        srt_input = re.sub(r"(\d{2}:\d{2}:\d{2})\.(\d{3})", r"\1,\2", srt_input)
+    else:
+        srt_input = raw_text
+
+    blocks = parse_srt_blocks(srt_input)
+    if not blocks:
+        raise ValueError("未能从该字幕文件中解析出有效时间轴台词")
+    if len(blocks) > max_cues:
+        raise ValueError(f"单文件字幕条数过多 ({len(blocks)} > {max_cues})，请拆分后翻译")
+
+    res = translate_srt_with_llm(srt_input, api_base, api_key, model, bilingual=bilingual, batch_size=25, timeout=60)
+    dir_p = os.path.dirname(target_real)
+    fn = os.path.basename(target_real)
+    stem_base = re.sub(r"\.(?:en|eng|english|ja|jp|jpn|ko|kor|fr|de|es|ru)$", "", os.path.splitext(fn)[0], flags=re.I)
+    out_path = os.path.join(dir_p, f"{stem_base}.zh.srt")
+    tmp_path = os.path.join(dir_p, ".zh_sub_translate.tmp")
+    with open(tmp_path, "w", encoding="utf-8") as wf:
+        wf.write(res["srt"])
+    os.replace(tmp_path, out_path)
+
+    emby_refreshed = False
+    if emby_url and emby_api_key:
+        try:
+            from .pan115_intel_hub import trigger_emby_library_refresh
+
+            emby_refreshed = trigger_emby_library_refresh(emby_url, emby_api_key)
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "source_rel_path": os.path.relpath(target_real, root_real).replace("\\", "/"),
+        "output_rel_path": os.path.relpath(out_path, root_real).replace("\\", "/"),
+        "cue_count": res["cue_count"],
+        "translated_count": res["translated_count"],
+        "bilingual": bilingual,
+        "emby_refreshed": emby_refreshed,
+    }
+
+
+def translate_live_utterance_with_llm(
+    text: str,
+    api_base: str,
+    api_key: str,
+    model: str,
+    target_lang: str = "简体中文",
+    timeout: int = 20,
+) -> Dict[str, Any]:
+    """低延迟实时台词/语音转写文本翻译（供浏览器实时音频同声传译与语音配音使用）。"""
+    src = str(text or "").strip()
+    if not src:
+        raise ValueError("待翻译文本为空")
+    base = str(api_base or "").strip().rstrip("/")
+    key = str(api_key or "").strip()
+    mdl = str(model or "").strip() or "deepseek-chat"
+    if not (base and key):
+        raise ValueError("请先配置 DeepSeek / OpenAI 兼容 API Base URL 与 API Key")
+
+    endpoint = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+    req_body = json.dumps({
+        "model": mdl,
+        "temperature": 0.2,
+        "max_tokens": 512,
+        "messages": [
+            {
+                "role": "system",
+                "content": f"你是影视同声传译员。把用户发来的外语口语/台词直接意译为自然流畅、简短上口的{target_lang}，只输出译文本身，不要加引号或解释。",
+            },
+            {"role": "user", "content": src[:1500]},
+        ],
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=req_body,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "User-Agent": "115-Media-Hub-Pro/1.0",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        res_json = json.loads(resp.read().decode("utf-8", "ignore"))
+    zh = (((res_json.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+    return {"ok": True, "source": src, "translated": zh, "model": mdl}
+
+
+def transcribe_audio_and_translate_to_srt(
+    *,
+    audio_bytes: bytes,
+    filename: str,
+    asr_api_base: str,
+    asr_api_key: str,
+    asr_model: str,
+    llm_api_base: str,
+    llm_api_key: str,
+    llm_model: str,
+    bilingual: bool = True,
+    timeout: int = 120,
+) -> Dict[str, Any]:
+    """无 GPU 软路由专用云端 AI 音频翻译流水线：OpenAI 兼容 Whisper/SenseVoice ASR 转写 SRT → DeepSeek 精翻双语中文字幕。"""
+    if not audio_bytes:
+        raise ValueError("音频数据为空")
+    a_base = str(asr_api_base or "").strip().rstrip("/")
+    a_key = str(asr_api_key or "").strip()
+    a_mdl = str(asr_model or "").strip() or "whisper-large-v3-turbo"
+    if not (a_base and a_key):
+        raise ValueError("请先配置云端语音识别 ASR 接口（支持 Groq Whisper / 硅基流动 SenseVoice / OpenAI Whisper）")
+
+    asr_url = a_base if a_base.endswith("/audio/transcriptions") else f"{a_base}/audio/transcriptions"
+    boundary = "----115MediaHubAudioASRBoundary9921"
+    safe_fn = re.sub(r'[^A-Za-z0-9._-]', "_", os.path.basename(filename or "audio.mp3")) or "audio.mp3"
+    parts: List[bytes] = [
+        f'--{boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\n{a_mdl}\r\n'.encode("utf-8"),
+        f'--{boundary}\r\nContent-Disposition: form-data; name="response_format"\r\n\r\nsrt\r\n'.encode("utf-8"),
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{safe_fn}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode("utf-8"),
+        audio_bytes,
+        f"\r\n--{boundary}--\r\n".encode("utf-8"),
+    ]
+    req = urllib.request.Request(
+        asr_url,
+        data=b"".join(parts),
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {a_key}",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "User-Agent": "115-Media-Hub-Pro/1.0",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw_srt = resp.read().decode("utf-8", "ignore")
+
+    if not parse_srt_blocks(raw_srt):
+        # 某些 ASR 端点返回 JSON {"text": "..."}，兜底封装为单条 SRT 仍可由 DeepSeek 翻译
+        try:
+            j = json.loads(raw_srt)
+            txt_only = str(j.get("text") or "").strip()
+            if txt_only:
+                raw_srt = f"1\n00:00:00,000 --> 00:00:10,000\n{txt_only}\n"
+        except Exception:
+            pass
+
+    tr = translate_srt_with_llm(raw_srt, llm_api_base, llm_api_key, llm_model, bilingual=bilingual, batch_size=25, timeout=60)
+    tr["asr_model"] = a_mdl
+    return tr

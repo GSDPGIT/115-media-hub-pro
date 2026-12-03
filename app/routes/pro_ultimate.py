@@ -66,9 +66,13 @@ from ..services.strm_mediainfo import (
     prewarm_emby_item_mediainfo,
 )
 from ..services.subtitle_engine import (
+    list_translatable_local_subtitles,
     scan_missing_chinese_subtitles,
     search_assrt_subtitles,
     shift_srt_timestamps,
+    transcribe_audio_and_translate_to_srt,
+    translate_live_utterance_with_llm,
+    translate_local_subtitle_file,
     translate_srt_with_llm,
 )
 from .pro_features import (
@@ -188,14 +192,16 @@ async def api_intel_harvest(request: Request) -> Dict[str, Any]:
     mode = str(data.get("mode") or "incremental").strip().lower()
     if mode == "backfill":
         try:
-            pages = max(1, min(60, int(data.get("pages_per_channel") or 25)))
+            pages = max(1, min(120, int(data.get("pages_per_channel") or 30)))
         except (TypeError, ValueError):
             raise ProBadJsonError("pages_per_channel 必须为整数", status_code=400)
+        continue_from_oldest = bool(data.get("continue_from_oldest", True))
         return await asyncio.to_thread(
             harvest_channels_backfill,
             db_path=DB_PATH,
             proxy_url=_get_tg_proxy_url(cfg),
             pages_per_channel=pages,
+            continue_from_oldest=continue_from_oldest,
         )
     try:
         pages = max(1, min(6, int(data.get("pages_per_channel") or 2)))
@@ -384,6 +390,138 @@ async def api_subtitles_shift(request: Request) -> Response:
         return JSONResponse(status_code=400, content={"ok": False, "msg": "偏移毫秒数必须为整数"})
     shifted = shift_srt_timestamps(srt_text, offset_ms)
     return JSONResponse(content={"ok": True, "offset_ms": offset_ms, "srt": shifted})
+
+
+@router.get("/subtitles/local-foreign")
+async def api_subtitles_list_local_foreign(limit: int = 80) -> Dict[str, Any]:
+    safe_lim = max(1, min(300, int(limit or 80)))
+    return await asyncio.to_thread(list_translatable_local_subtitles, _strm_root_dir(), safe_lim)
+
+
+@router.post("/subtitles/translate-local")
+async def api_subtitles_translate_local(request: Request) -> Response:
+    data = await parse_strict_json_object(request, allow_empty=False)
+    cfg = get_config()
+    pro = _get_pro_cfg(cfg)
+    rel_path = str(data.get("rel_path") or "").strip()
+    bilingual = bool(data.get("bilingual", True))
+    cfg_base = str(cfg.get("ai_match_base_url") or "").strip()
+    cfg_key = str(cfg.get("ai_match_api_key") or "").strip()
+    api_base, api_key = bind_secret_to_configured_origin(
+        str(data.get("api_base") or ""), cfg_base, data.get("api_key"), cfg_key, "LLM API"
+    )
+    model = str(data.get("model") or cfg.get("ai_match_model") or "deepseek-chat").strip()
+    e_url, e_key = resolve_emby_server_config(pro, cfg)
+    try:
+        res = await asyncio.to_thread(
+            translate_local_subtitle_file,
+            strm_root=_strm_root_dir(),
+            rel_sub_path=rel_path,
+            api_base=api_base,
+            api_key=api_key,
+            model=model,
+            bilingual=bilingual,
+            emby_url=e_url,
+            emby_api_key=e_key,
+        )
+        return JSONResponse(content=res)
+    except Exception as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"ok": False, "msg": redact_secrets_in_text(str(exc), [api_key, cfg_key, e_key])},
+        )
+
+
+@router.post("/subtitles/translate-live")
+async def api_subtitles_translate_live(request: Request) -> Response:
+    """低延迟实时台词/语音转写片段翻译（供实时同声传译 & AI 语音配音台使用）。"""
+    data = await parse_strict_json_object(request, allow_empty=False)
+    cfg = get_config()
+    text = str(data.get("text") or "").strip()
+    target_lang = str(data.get("target_lang") or "简体中文").strip()[:32]
+    cfg_base = str(cfg.get("ai_match_base_url") or "").strip()
+    cfg_key = str(cfg.get("ai_match_api_key") or "").strip()
+    api_base, api_key = bind_secret_to_configured_origin(
+        str(data.get("api_base") or ""), cfg_base, data.get("api_key"), cfg_key, "LLM API"
+    )
+    model = str(data.get("model") or cfg.get("ai_match_model") or "deepseek-chat").strip()
+    try:
+        res = await asyncio.to_thread(translate_live_utterance_with_llm, text, api_base, api_key, model, target_lang)
+        return JSONResponse(content=res)
+    except Exception as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"ok": False, "msg": redact_secrets_in_text(str(exc), [api_key, cfg_key])},
+        )
+
+
+@router.post("/subtitles/transcribe-audio")
+async def api_subtitles_transcribe_audio(request: Request) -> Response:
+    """无 GPU 云端音频转写 + DeepSeek 双语精翻（支持 base64 音频片段上传）。"""
+    import base64
+
+    data = await parse_strict_json_object(request, allow_empty=False)
+    cfg = get_config()
+    pro = _get_pro_cfg(cfg)
+    raw_b64 = str(data.get("audio_base64") or "").strip()
+    if not raw_b64:
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "请上传音频文件或提供 audio_base64"})
+    if len(raw_b64) > 20 * 1024 * 1024:
+        return JSONResponse(status_code=413, content={"ok": False, "msg": "单次音频大小超过 15MB 限制"})
+    try:
+        audio_bytes = base64.b64decode(raw_b64.split(",", 1)[-1])
+    except Exception:
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "audio_base64 格式无效"})
+    filename = str(data.get("filename") or "clip.mp3").strip()
+    bilingual = bool(data.get("bilingual", True))
+
+    asr_base, asr_key = bind_secret_to_configured_origin(
+        str(data.get("asr_api_base") or ""),
+        str(pro.get("asr_api_base") or ""),
+        data.get("asr_api_key"),
+        str(pro.get("asr_api_key") or ""),
+        "ASR API",
+    )
+    asr_model = str(data.get("asr_model") or pro.get("asr_model") or "whisper-large-v3-turbo").strip()
+    llm_base = str(cfg.get("ai_match_base_url") or "").strip()
+    llm_key = str(cfg.get("ai_match_api_key") or "").strip()
+    llm_model = str(cfg.get("ai_match_model") or "deepseek-chat").strip()
+    try:
+        res = await asyncio.to_thread(
+            transcribe_audio_and_translate_to_srt,
+            audio_bytes=audio_bytes,
+            filename=filename,
+            asr_api_base=asr_base,
+            asr_api_key=asr_key,
+            asr_model=asr_model,
+            llm_api_base=llm_base,
+            llm_api_key=llm_key,
+            llm_model=llm_model,
+            bilingual=bilingual,
+        )
+        return JSONResponse(content=res)
+    except Exception as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"ok": False, "msg": redact_secrets_in_text(str(exc), [asr_key, llm_key])},
+        )
+
+
+@router.post("/tg-bot/sync-commands")
+async def api_tg_bot_sync_commands() -> Response:
+    """手动触发清理 TG Bot 旧失效菜单并重新注册最新有效菜单。"""
+    from ..services.tg_poster_bot import sync_telegram_bot_commands
+
+    cfg = get_config()
+    pro = _get_pro_cfg(cfg)
+    tk = str(pro.get("tg_bot_token") or "").strip()
+    if not tk:
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "请先配置 Telegram Bot Token"})
+    try:
+        res = await asyncio.to_thread(sync_telegram_bot_commands, tk, _get_tg_proxy_url(cfg))
+        return JSONResponse(content=res)
+    except Exception as exc:
+        return JSONResponse(status_code=502, content={"ok": False, "msg": redact_secrets_in_text(str(exc), [tk])})
 
 
 # ============================================================

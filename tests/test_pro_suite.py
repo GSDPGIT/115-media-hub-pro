@@ -904,6 +904,222 @@ movie:
                 conn.close()
             self.assertEqual(prune_stale_dead_intel_items(db_p, 30), 1)
 
+    def test_v018_tg_inline_callbacks_menu_sync_resumable_backfill_and_ai_subtitles(self) -> None:
+        from app.services.tg_poster_bot import (
+            DEFAULT_TG_BOT_COMMANDS,
+            poll_telegram_bot_commands_once,
+            sync_telegram_bot_commands,
+        )
+        from app.services.subtitle_engine import (
+            convert_ass_to_srt,
+            list_translatable_local_subtitles,
+            translate_live_utterance_with_llm,
+            translate_local_subtitle_file,
+        )
+        from app.services.pan115_intel_hub import (
+            ensure_intel_tables,
+            harvest_channels_backfill,
+            upsert_intel_channel,
+        )
+
+        # 1. sync_telegram_bot_commands clears old scopes and registers live commands
+        tg_calls = []
+
+        def fake_tg_post(bot_token, method, payload, proxy_url="", timeout=12):
+            tg_calls.append((method, payload))
+            return {"ok": True, "result": True}
+
+        with patch("app.services.tg_poster_bot._tg_api_post_json", side_effect=fake_tg_post):
+            sync_res = sync_telegram_bot_commands("BOT_TK")
+        self.assertTrue(sync_res["ok"])
+        self.assertEqual([m for m, _ in tg_calls[:3]], ["deleteMyCommands", "deleteMyCommands", "deleteMyCommands"])
+        self.assertEqual(tg_calls[3][0], "setMyCommands")
+        self.assertEqual(len(tg_calls[3][1]["commands"]), len(DEFAULT_TG_BOT_COMMANDS))
+
+        # 2. TG callback_query inline save button: authorized succeeds, unauthorized blocked
+        answered = []
+        sent_replies = []
+        saved_codes = []
+
+        def fake_poll_urlopen(req, timeout=10):
+            payload = {
+                "ok": True,
+                "result": [
+                    {
+                        "update_id": 9101,
+                        "callback_query": {
+                            "id": "cb_bad",
+                            "from": {"id": 999999},
+                            "message": {"chat": {"id": 123456}},
+                            "data": "save:swinline01",
+                        },
+                    },
+                    {
+                        "update_id": 9102,
+                        "callback_query": {
+                            "id": "cb_ok",
+                            "from": {"id": 123456},
+                            "message": {"chat": {"id": 123456}},
+                            "data": "save:swinline01",
+                        },
+                    },
+                ],
+            }
+            resp = MagicMock()
+            resp.__enter__.return_value = resp
+            resp.read.return_value = json.dumps(payload).encode("utf-8")
+            return resp
+
+        with tempfile.TemporaryDirectory() as td:
+            db_p = os.path.join(td, "tg_cb.db")
+            ensure_intel_tables(db_p)
+            import sqlite3 as _sq
+            conn = _sq.connect(db_p)
+            try:
+                conn.execute(
+                    "INSERT INTO pan115_intel_items (share_code, receive_code, share_url, clean_title) VALUES ('swinline01', 'ab12', 'https://115cdn.com/s/swinline01?password=ab12', '测试大片 4K')"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            with patch("urllib.request.urlopen", side_effect=fake_poll_urlopen), \
+                 patch("app.services.tg_poster_bot._tg_api_post_json", side_effect=lambda tk, method, payload, *a, **kw: answered.append((method, payload.get("callback_query_id"), payload.get("text"))) or {"ok": True}), \
+                 patch("app.services.tg_poster_bot.send_telegram_photo_or_text", side_effect=lambda tk, cid, txt, *a, **kw: sent_replies.append((cid, txt))), \
+                 patch("app.services.pan115_intel_hub.save_115_share_and_sync_emby", side_effect=lambda **kw: (saved_codes.append(kw["share_code"]) or {"ok": True, "strm_created": 2, "emby_refreshed": True, "target_cid": "0"})):
+                handled = poll_telegram_bot_commands_once(
+                    "BOT_TK",
+                    "123456",
+                    db_p,
+                    "UID=1",
+                    commands_enabled=True,
+                    allow_save_command=True,
+                    allowed_user_ids=["123456"],
+                )
+        self.assertEqual(handled, 1)
+        self.assertEqual(saved_codes, ["swinline01"])
+        self.assertTrue(any(cid == "cb_bad" and "无权限" in (txt or "") for _, cid, txt in answered))
+        self.assertTrue(any("一键转存成功" in txt for _, txt in sent_replies))
+
+        # 3. ASS -> SRT conversion, local foreign subtitle discovery, translation + path traversal guard
+        ass_sample = (
+            "[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:01.00,0:00:03.50,Default,,0,0,0,,{\\an8}Hello world\\NSecond line\n"
+        )
+        srt_conv = convert_ass_to_srt(ass_sample)
+        self.assertIn("00:00:01,000 --> 00:00:03,500", srt_conv)
+        self.assertIn("Hello world", srt_conv)
+        self.assertNotIn("\\an8", srt_conv)
+
+        with tempfile.TemporaryDirectory() as td:
+            sub_dir = os.path.join(td, "Movies", "TestFilm")
+            os.makedirs(sub_dir, exist_ok=True)
+            en_sub = os.path.join(sub_dir, "TestFilm.en.srt")
+            with open(en_sub, "w", encoding="utf-8") as f:
+                f.write("1\n00:00:01,000 --> 00:00:03,000\nGood morning.\n")
+            scan = list_translatable_local_subtitles(td, limit=20)
+            self.assertEqual(scan["count"], 1)
+            self.assertEqual(scan["items"][0]["rel_path"], "Movies/TestFilm/TestFilm.en.srt")
+
+            fake_llm_resp = MagicMock()
+            fake_llm_resp.__enter__.return_value = fake_llm_resp
+            fake_llm_resp.read.return_value = json.dumps({
+                "choices": [{"message": {"content": json.dumps(["早上好。"])}}]
+            }).encode("utf-8")
+
+            with patch("urllib.request.urlopen", return_value=fake_llm_resp):
+                tr = translate_local_subtitle_file(
+                    strm_root=td,
+                    rel_sub_path="Movies/TestFilm/TestFilm.en.srt",
+                    api_base="https://api.deepseek.com/v1",
+                    api_key="sk-test-fake",
+                    model="deepseek-chat",
+                    bilingual=True,
+                )
+            self.assertTrue(tr["ok"])
+            self.assertEqual(tr["output_rel_path"], "Movies/TestFilm/TestFilm.zh.srt")
+            self.assertTrue(os.path.isfile(os.path.join(sub_dir, "TestFilm.zh.srt")))
+            with self.assertRaises(ValueError):
+                translate_local_subtitle_file(
+                    strm_root=td,
+                    rel_sub_path="../escape.srt",
+                    api_base="https://api.deepseek.com/v1",
+                    api_key="sk-test",
+                    model="deepseek-chat",
+                )
+
+            fake_live_resp = MagicMock()
+            fake_live_resp.__enter__.return_value = fake_live_resp
+            fake_live_resp.read.return_value = json.dumps({
+                "choices": [{"message": {"content": "欢迎来到新世界。"}}]
+            }).encode("utf-8")
+            with patch("urllib.request.urlopen", return_value=fake_live_resp):
+                lv = translate_live_utterance_with_llm(
+                    "Welcome to the new world.",
+                    api_base="https://api.deepseek.com/v1",
+                    api_key="sk-test-fake",
+                    model="deepseek-chat",
+                )
+            self.assertTrue(lv["ok"])
+            self.assertEqual(lv["translated"], "欢迎来到新世界。")
+
+        # 4. Resumable harvest_channels_backfill tracks oldest_message_id and marks backfill_done
+        with tempfile.TemporaryDirectory() as td:
+            db_b = os.path.join(td, "backfill.db")
+            ensure_intel_tables(db_b)
+            # 停用默认频道，仅保留测试频道
+            import sqlite3 as _sq
+            conn = _sq.connect(db_b)
+            try:
+                conn.execute("UPDATE pan115_intel_channels SET enabled = 0")
+                conn.commit()
+            finally:
+                conn.close()
+            upsert_intel_channel(db_b, "test115ch", "Test115", True)
+
+            seen_urls = []
+
+            class _FakeOpener:
+                def open(self, req, timeout=14):
+                    url = req.full_url
+                    seen_urls.append(url)
+                    if "before=" not in url:
+                        body = (
+                            '<div class="tgme_widget_message" data-post="test115ch/500">'
+                            '<div class="tgme_widget_message_text">电影一 4K https://115cdn.com/s/swpage1a?password=1111</div></div>'
+                            '<div class="tgme_widget_message" data-post="test115ch/400"></div>'
+                        )
+                    elif "before=400" in url:
+                        body = (
+                            '<div class="tgme_widget_message" data-post="test115ch/300">'
+                            '<div class="tgme_widget_message_text">电影二 4K https://115cdn.com/s/swpage2b?password=2222</div></div>'
+                            '<div class="tgme_widget_message" data-post="test115ch/200"></div>'
+                        )
+                    else:
+                        body = "<html><body>no more messages</body></html>"
+                    resp = MagicMock()
+                    resp.__enter__.return_value = resp
+                    resp.read.return_value = body.encode("utf-8")
+                    return resp
+
+            with patch("app.services.pan115_intel_hub.build_http_opener", return_value=_FakeOpener()):
+                r1 = harvest_channels_backfill(db_b, pages_per_channel=1, max_workers=1, continue_from_oldest=True)
+                self.assertEqual(r1["harvested_count"], 1)
+                r2 = harvest_channels_backfill(db_b, pages_per_channel=2, max_workers=1, continue_from_oldest=True)
+                self.assertEqual(r2["harvested_count"], 1)
+            self.assertEqual(len(seen_urls), 3)
+            self.assertIn("before=400", seen_urls[1])
+            self.assertIn("before=200", seen_urls[2])
+            conn = _sq.connect(db_b)
+            try:
+                row = conn.execute("SELECT last_message_id, oldest_message_id, backfill_done FROM pan115_intel_channels WHERE channel_id='test115ch'").fetchone()
+            finally:
+                conn.close()
+            self.assertEqual(row[0], 500)
+            self.assertEqual(row[1], 200)
+            self.assertEqual(row[2], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

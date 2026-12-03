@@ -216,17 +216,63 @@
             </div>
         </div>
 
-        <!-- AI 字幕双语精翻与时间轴校准器 -->
-        <div class="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-6 space-y-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-                <h3 class="text-base font-bold text-white">🌐 AI 大模型双语字幕精翻 &amp; 毫秒级时间轴校准器</h3>
+        <!-- DeepSeek AI 字幕精翻 + 本地外语字幕一键双语 + 实时音频同声传译/配音台 -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <!-- 左侧：本地外语字幕扫描一键精翻 & 在线 SRT 精翻 -->
+            <div class="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-6 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h3 class="text-base font-bold text-white">🌐 DeepSeek AI 双语字幕精翻（本地影库 &amp; 在线文本）</h3>
+                    <button type="button" onclick="window.ProSuiteUI.scanLocalForeignSubs()" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold">📂 扫描本地可翻外语字幕</button>
+                </div>
+                <p class="text-slate-400">自动扫描 STRM 目录中尚未生成 <code>.zh.srt</code> 的英文/日文 <code>.srt / .ass</code> 外挂字幕，一键由 DeepSeek 精翻生成双语 <code>.zh.srt</code> 并自动通知 Emby 刷新加载。</p>
+                <div id="pro-local-sub-list" class="space-y-2 max-h-44 overflow-y-auto hidden"></div>
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
+                    <span class="text-slate-300 font-semibold">在线 SRT 精翻 &amp; 毫秒时间轴校准</span>
+                    <div class="flex flex-wrap gap-2">
+                        <input id="pro-sub-offset" type="number" value="500" step="100" class="w-24 rounded-lg bg-slate-800 border border-slate-700 px-2 py-1.5 text-slate-100" title="平移毫秒 (+延后 / -提前)">
+                        <button type="button" onclick="window.ProSuiteUI.shiftSrt()" class="px-2.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white">⏱️ 平移(ms)</button>
+                        <button type="button" onclick="window.ProSuiteUI.translateSrt()" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">🤖 DeepSeek 精翻双语</button>
+                    </div>
+                </div>
+                <textarea id="pro-sub-text" rows="6" placeholder="在此粘贴外语 SRT 字幕内容（支持一键毫秒平移时间轴，或直接调用 DeepSeek 精翻成上中下英双语字幕）..." class="w-full font-mono rounded-xl bg-slate-950/80 border border-slate-700 p-3 text-slate-200"></textarea>
+            </div>
+
+            <!-- 右侧：实时 AI 音频同声传译 & 中文配音台 + 云端音视频文件转写 -->
+            <div class="rounded-2xl border border-slate-700/60 bg-slate-900/70 p-6 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h3 class="text-base font-bold text-white">🎤 AI 实时音频同声传译 &amp; 中文语音配音台</h3>
+                    <div class="flex items-center gap-2">
+                        <select id="pro-live-lang" class="rounded-lg bg-slate-800 border border-slate-700 px-2 py-1.5 text-slate-100" title="原声语言">
+                            <option value="en-US">英语原声 (en-US)</option>
+                            <option value="ja-JP">日语原声 (ja-JP)</option>
+                            <option value="ko-KR">韩语原声 (ko-KR)</option>
+                            <option value="fr-FR">法语原声 (fr-FR)</option>
+                            <option value="es-ES">西班牙语 (es-ES)</option>
+                        </select>
+                        <label class="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                            <input id="pro-live-tts" type="checkbox" checked class="rounded">
+                            <span>🔊 中文语音实时配音</span>
+                        </label>
+                    </div>
+                </div>
+                <p class="text-slate-400">浏览器实时监听外语对话 → DeepSeek 毫秒级同声翻译 → 实时双语滚动字幕 + 可选浏览器中文语音实时配音（零软路由 CPU/GPU 负担；若局域网 HTTP 浏览器限制麦克风，也可直接输入外语句子测试或上传音轨文件）。</p>
                 <div class="flex flex-wrap gap-2">
-                    <input id="pro-sub-offset" type="number" value="500" step="100" class="w-28 rounded-lg bg-slate-800 border border-slate-700 px-3 py-1.5 text-slate-100" title="平移毫秒 (+延后 / -提前)">
-                    <button type="button" onclick="window.ProSuiteUI.shiftSrt()" class="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white">⏱️ 平移时间轴 (ms)</button>
-                    <button type="button" onclick="window.ProSuiteUI.translateSrt()" class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">🤖 调用 AI 精翻为中英双语</button>
+                    <button id="pro-live-start-btn" type="button" onclick="window.ProSuiteUI.startLiveTranslate()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">🎙️ 开启实时同声传译</button>
+                    <button id="pro-live-stop-btn" type="button" onclick="window.ProSuiteUI.stopLiveTranslate()" class="px-3 py-2 rounded-xl bg-rose-700 hover:bg-rose-600 text-white font-semibold hidden">⏹️ 停止监听</button>
+                    <input id="pro-live-manual-input" type="text" onkeydown="if(event.key==='Enter') window.ProSuiteUI.translateLiveManual()" placeholder="或输入外语台词测试同声翻译与中文配音..." class="flex-1 min-w-[160px] rounded-lg bg-slate-800 border border-slate-700 px-3 py-1.5 text-slate-100">
+                    <button type="button" onclick="window.ProSuiteUI.translateLiveManual()" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold">⚡ 实时试译</button>
+                </div>
+                <div id="pro-live-transcript" class="rounded-xl bg-slate-950/90 border border-slate-800 p-3 h-36 overflow-y-auto space-y-2 text-xs">
+                    <div class="text-slate-500">等待开启麦克风实时监听或输入外语句子...</div>
+                </div>
+                <div class="pt-2 border-t border-slate-800 space-y-2">
+                    <div class="text-slate-300 font-semibold">🎧 音频/音轨文件云端 ASR 转写 + DeepSeek 双语字幕生成（需在网关页选填 Groq / 硅基流动 Whisper Key）</div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <input id="pro-asr-file" type="file" accept=".mp3,.wav,.m4a,.ogg,.flac,.webm,.mp4" class="flex-1 text-slate-300 file:mr-2 file:px-3 file:py-1 file:rounded-lg file:border-0 file:bg-slate-700 file:text-white">
+                        <button type="button" onclick="window.ProSuiteUI.transcribeAudioFile()" class="px-3.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-semibold">🚀 转写并精翻成 SRT</button>
+                    </div>
                 </div>
             </div>
-            <textarea id="pro-sub-text" rows="6" placeholder="在此粘贴 SRT 字幕内容（支持一键毫秒平移时间轴，或直接调用系统已配置的 OpenAI 兼容大模型翻译成上中下英双语字幕）..." class="w-full font-mono rounded-xl bg-slate-950/80 border border-slate-700 p-3 text-slate-200"></textarea>
         </div>
         <pre id="pro-play-output" class="rounded-xl bg-slate-950/80 p-3 text-sky-300 overflow-x-auto max-h-60 hidden"></pre>
     </div>
@@ -296,6 +342,17 @@
                         <input id="pro-tg-allow-uids" type="text" placeholder="TG 发送人ID(逗号分隔)" class="rounded-lg bg-slate-800 border border-slate-700 px-2 py-2 text-slate-100">
                     </div>
                 </div>
+                <div>
+                    <label class="block text-slate-300 mb-1">云端语音识别 ASR 接口地址（选填，Groq/硅基流动）</label>
+                    <input id="pro-asr-base" type="text" placeholder="https://api.groq.com/openai/v1" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                </div>
+                <div>
+                    <label class="block text-slate-300 mb-1">云端 ASR API Key / 模型名（如 whisper-large-v3-turbo）</label>
+                    <div class="grid grid-cols-2 gap-2">
+                        <input id="pro-asr-key" type="password" placeholder="ASR API Key" class="rounded-lg bg-slate-800 border border-slate-700 px-2 py-2 text-slate-100">
+                        <input id="pro-asr-model" type="text" placeholder="whisper-large-v3-turbo" class="rounded-lg bg-slate-800 border border-slate-700 px-2 py-2 text-slate-100">
+                    </div>
+                </div>
             </div>
             <div class="flex flex-wrap items-center gap-5 pt-1 text-slate-300">
                 <label class="inline-flex items-center gap-2"><input id="pro-enable-copy-play" type="checkbox" class="rounded"><span>启用副号「复制秒播」防风控</span></label>
@@ -308,6 +365,7 @@
             </div>
             <div class="flex flex-wrap gap-3">
                 <button type="button" onclick="window.ProSuiteUI.saveProConfig()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">💾 保存全局增强配置</button>
+                <button type="button" onclick="window.ProSuiteUI.syncTgBotCommands()" class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-semibold">🔄 清理并同步 TG 菜单命令</button>
                 <button type="button" onclick="window.ProSuiteUI.testPosterNotify()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold">📨 测试 TG 海报通知</button>
                 <button type="button" onclick="window.ProSuiteUI.cleanupTempPlay()" class="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-semibold">🧹 清理秒播临时副本</button>
                 <button type="button" onclick="window.ProSuiteUI.runHdhiveCheckin()" class="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white">🎁 HDHive 签到</button>
@@ -502,6 +560,9 @@
                         document.getElementById('pro-assrt-token').value = p.assrt_token || '';
                         document.getElementById('pro-webhook-secret').value = p.emby_webhook_secret || '';
                         document.getElementById('pro-tg-allow-uids').value = Array.isArray(p.tg_allowed_user_ids) ? p.tg_allowed_user_ids.join(',') : (p.tg_allowed_user_ids || '');
+                        document.getElementById('pro-asr-base').value = p.asr_api_base || '';
+                        document.getElementById('pro-asr-key').value = p.asr_api_key || '';
+                        document.getElementById('pro-asr-model').value = p.asr_model || '';
                         document.getElementById('pro-enable-copy-play').checked = !!p.enable_copy_play;
                         document.getElementById('pro-sync-guard-enabled').checked = p.sync_guard_enabled !== false;
                         document.getElementById('pro-enable-web-danmu').checked = p.enable_web_danmu !== false;
@@ -590,10 +651,10 @@
                 }
             },
             async harvestIntelBackfill() {
-                this.notify('正在深度翻页回溯全频道历史 115 资源并去广告入库（约需 30~90 秒，请稍候）...');
-                const r = await this.api('/api/pro/intel/harvest', { method: 'POST', body: JSON.stringify({ mode: 'backfill', pages_per_channel: 25 }) });
+                this.notify('正在按断点深度翻页回溯全频道历史 115 资源并去广告入库（约需 30~120 秒，请稍候）...');
+                const r = await this.api('/api/pro/intel/harvest', { method: 'POST', body: JSON.stringify({ mode: 'backfill', pages_per_channel: 40, continue_from_oldest: true }) });
                 if (r.ok) {
-                    this.notify(`📚 历史回溯完成：轮询 ${r.channels_polled} 个频道，本次新入库 ${r.harvested_count} 条，当前总库 ${r.stats ? r.stats.total_items : 0} 条！`);
+                    this.notify(`📚 历史续爬完成：轮询 ${r.channels_polled} 个频道，本次新入库 ${r.harvested_count} 条，当前总库 ${r.stats ? r.stats.total_items : 0} 条！`);
                     await this.loadProOverview();
                     await this.searchIntel();
                 } else {
@@ -891,7 +952,7 @@
             },
             async translateSrt() {
                 const srt_text = document.getElementById('pro-sub-text').value;
-                this.notify('正在调用 AI 大模型批量上下文精翻双语字幕...');
+                this.notify('正在调用 DeepSeek 批量上下文精翻双语字幕...');
                 const r = await this.api('/api/pro/subtitles/translate-llm', { method: 'POST', body: JSON.stringify({ srt_text, bilingual: true }) });
                 if (r.ok && r.srt) {
                     document.getElementById('pro-sub-text').value = r.srt;
@@ -899,6 +960,154 @@
                 } else {
                     this.notify(r.msg || '翻译失败');
                 }
+            },
+            async scanLocalForeignSubs() {
+                const r = await this.api('/api/pro/subtitles/local-foreign?limit=80');
+                const box = document.getElementById('pro-local-sub-list');
+                if (!r.ok) { this.notify(r.msg || '扫描失败'); return; }
+                const items = r.items || [];
+                box.classList.remove('hidden');
+                if (!items.length) {
+                    box.innerHTML = `<div class="rounded-lg bg-slate-950/80 p-3 text-slate-400">已扫描 ${r.scanned_files || 0} 个文件，未发现缺少 .zh.srt 的本地外语字幕（也可粘贴外语 SRT 或使用右侧实时同传）。</div>`;
+                    this.notify('未发现待翻译的本地外语字幕');
+                    return;
+                }
+                box.innerHTML = items.map(it => {
+                    const rp = this.esc(it.rel_path || '');
+                    const kb = Number(it.size_kb || 0).toFixed(1);
+                    return `
+                        <div class="flex items-center justify-between gap-2 rounded-lg bg-slate-950/80 px-3 py-2 border border-slate-800">
+                            <div class="truncate text-slate-200 font-mono" title="${rp}">📄 ${rp} <span class="text-slate-500">(${kb} KB)</span></div>
+                            <button type="button" data-rp="${rp}" onclick="window.ProSuiteUI.translateLocalSub(this.dataset.rp)" class="shrink-0 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">🌐 DeepSeek精翻并刷Emby</button>
+                        </div>`;
+                }).join('');
+                this.notify(`发现 ${items.length} 个可精翻的本地外语字幕！`);
+            },
+            async translateLocalSub(relPath) {
+                if (!relPath) return;
+                this.notify(`正在调用 DeepSeek 精翻 ${relPath} 并自动刷新 Emby...`);
+                const r = await this.api('/api/pro/subtitles/translate-local', { method: 'POST', body: JSON.stringify({ rel_path: relPath, bilingual: true }) });
+                this.showOut('pro-play-output', r);
+                if (r.ok) {
+                    this.notify(`🎉 已生成 ${r.output_rel_path}（共 ${r.translated_count} 句）${r.emby_refreshed ? '并通知 Emby 刷新！' : ''}`);
+                    await this.scanLocalForeignSubs();
+                } else {
+                    this.notify(r.msg || '本地字幕翻译失败');
+                }
+            },
+            _appendLiveLine(srcText, zhText) {
+                const box = document.getElementById('pro-live-transcript');
+                if (!box) return;
+                if (box.firstElementChild && box.firstElementChild.classList.contains('text-slate-500')) box.innerHTML = '';
+                const div = document.createElement('div');
+                div.className = 'rounded-lg bg-slate-900/90 border border-slate-800 px-3 py-2 space-y-0.5';
+                div.innerHTML = `<div class="text-emerald-300 font-semibold">${this.esc(zhText)}</div><div class="text-slate-400 text-[11px]">${this.esc(srcText)}</div>`;
+                box.appendChild(div);
+                box.scrollTop = box.scrollHeight;
+            },
+            _speakChinese(zhText) {
+                if (!zhText || !document.getElementById('pro-live-tts')?.checked) return;
+                if (!('speechSynthesis' in window)) return;
+                try {
+                    const utt = new SpeechSynthesisUtterance(zhText);
+                    utt.lang = 'zh-CN';
+                    utt.rate = 1.08;
+                    window.speechSynthesis.speak(utt);
+                } catch (e) { /* ignore tts error */ }
+            },
+            async _translateLiveText(text) {
+                const clean = String(text || '').trim();
+                if (!clean) return;
+                const r = await this.api('/api/pro/subtitles/translate-live', { method: 'POST', body: JSON.stringify({ text: clean }) });
+                if (r.ok && r.translated) {
+                    this._appendLiveLine(clean, r.translated);
+                    this._speakChinese(r.translated);
+                } else {
+                    this.notify(r.msg || '实时翻译失败');
+                }
+            },
+            async translateLiveManual() {
+                const inp = document.getElementById('pro-live-manual-input');
+                const txt = inp ? inp.value.trim() : '';
+                if (!txt) return;
+                inp.value = '';
+                await this._translateLiveText(txt);
+            },
+            startLiveTranslate() {
+                const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+                if (!SR) {
+                    this.notify('当前浏览器不支持 Web Speech API，请使用 Chrome/Edge（或使用下方输入测试与音频文件上传）');
+                    return;
+                }
+                if (this._liveRecog) this.stopLiveTranslate();
+                const recog = new SR();
+                recog.lang = document.getElementById('pro-live-lang')?.value || 'en-US';
+                recog.continuous = true;
+                recog.interimResults = false;
+                recog.onresult = (ev) => {
+                    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+                        if (ev.results[i].isFinal) {
+                            const txt = ev.results[i][0]?.transcript || '';
+                            if (txt.trim()) this._translateLiveText(txt);
+                        }
+                    }
+                };
+                recog.onerror = (ev) => {
+                    this.notify(`实时语音识别提示：${ev.error || '权限或环境受限'}（HTTP 局域网可用右侧手动试译或音频文件上传）`);
+                };
+                recog.onend = () => {
+                    if (this._liveActive) {
+                        try { recog.start(); } catch (e) { /* ignore */ }
+                    }
+                };
+                this._liveActive = true;
+                this._liveRecog = recog;
+                try {
+                    recog.start();
+                    document.getElementById('pro-live-start-btn')?.classList.add('hidden');
+                    document.getElementById('pro-live-stop-btn')?.classList.remove('hidden');
+                    this.notify('🎙️ 已开启实时语音同声传译（DeepSeek 实时中字 + 中文配音）');
+                } catch (e) {
+                    this._liveActive = false;
+                    this.notify('启动麦克风失败，请确认浏览器已授予麦克风权限');
+                }
+            },
+            stopLiveTranslate() {
+                this._liveActive = false;
+                if (this._liveRecog) {
+                    try { this._liveRecog.stop(); } catch (e) { /* ignore */ }
+                    this._liveRecog = null;
+                }
+                if ('speechSynthesis' in window) {
+                    try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+                }
+                document.getElementById('pro-live-start-btn')?.classList.remove('hidden');
+                document.getElementById('pro-live-stop-btn')?.classList.add('hidden');
+                this.notify('已停止实时语音同声传译');
+            },
+            async transcribeAudioFile() {
+                const inp = document.getElementById('pro-asr-file');
+                const file = inp && inp.files && inp.files[0];
+                if (!file) { this.notify('请先选择一个音频/音轨文件'); return; }
+                const fd = new FormData();
+                fd.append('file', file);
+                fd.append('bilingual', 'true');
+                this.notify('正在云端识别音轨并由 DeepSeek 精翻双语字幕，请稍候...');
+                const resp = await fetch('/api/pro/subtitles/transcribe-audio', { method: 'POST', body: fd });
+                const r = await resp.json();
+                this.showOut('pro-play-output', r);
+                if (r.ok && r.srt) {
+                    document.getElementById('pro-sub-text').value = r.srt;
+                    this.notify(`🎉 音轨转写精翻完成：共生成 ${r.translated_count || r.cue_count || 0} 句双语字幕！`);
+                } else {
+                    this.notify(r.msg || '音轨转写失败');
+                }
+            },
+            async syncTgBotCommands() {
+                this.notify('正在清理 Telegram 旧菜单并注册最新有效指令...');
+                const r = await this.api('/api/pro/tg-bot/sync-commands', { method: 'POST', body: '{}' });
+                this.showOut('pro-toolbox-output', r);
+                this.notify(r.ok ? `✅ 已同步 TG 菜单，共注册 ${(r.commands || []).length} 条有效命令！` : (r.msg || '同步失败'));
             },
 
             /* ---------- 302 网关配置、权重洗版、五盘搜源、冷片与死链自愈 ---------- */
@@ -919,6 +1128,9 @@
                     assrt_token: document.getElementById('pro-assrt-token').value.trim(),
                     emby_webhook_secret: document.getElementById('pro-webhook-secret').value.trim(),
                     tg_allowed_user_ids: document.getElementById('pro-tg-allow-uids').value.trim(),
+                    asr_api_base: document.getElementById('pro-asr-base').value.trim(),
+                    asr_api_key: document.getElementById('pro-asr-key').value.trim(),
+                    asr_model: document.getElementById('pro-asr-model').value.trim(),
                     enable_copy_play: document.getElementById('pro-enable-copy-play').checked,
                     sync_guard_enabled: document.getElementById('pro-sync-guard-enabled').checked,
                     enable_web_danmu: document.getElementById('pro-enable-web-danmu').checked,

@@ -46,7 +46,7 @@ DEFAULT_115_CHANNELS: List[Dict[str, str]] = [
 ]
 
 _SHARE_115_RE = re.compile(
-    r"https?://(?:115cdn\.com|share\.115\.com|115\.com|anxia\.com)/s/([A-Za-z0-9]{8,20})(?:[^\s<>\"']*?(?:password=|访问码[：:\s]*|提取码[：:\s]*)([A-Za-z0-9]{4}))?",
+    r"https?://(?:115cdn\.com|115cdn\.net|115vod\.com|share\.115\.com|115\.com|anxia\.com)/s/([A-Za-z0-9]{8,20})(?:[^\s<>\"']*?(?:password=|访问码[：:\s]*|提取码[：:\s]*)([A-Za-z0-9]{4}))?",
     re.I,
 )
 _PWD_NEAR_RE = re.compile(r"(?:访问码|提取码|密码|password)[：:\s=]*([A-Za-z0-9]{4})(?![A-Za-z0-9])", re.I)
@@ -89,11 +89,19 @@ def ensure_intel_tables(db_path: str) -> None:
                     channel_name TEXT NOT NULL DEFAULT '',
                     enabled INTEGER NOT NULL DEFAULT 1,
                     last_message_id INTEGER NOT NULL DEFAULT 0,
+                    oldest_message_id INTEGER NOT NULL DEFAULT 0,
+                    backfill_done INTEGER NOT NULL DEFAULT 0,
                     last_synced_at INTEGER NOT NULL DEFAULT 0,
                     total_harvested INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
+            # 幂等平滑迁移旧表列（支持断点续爬全历史游标）
+            ch_cols = {r[1] for r in conn.execute("PRAGMA table_info(pan115_intel_channels)").fetchall()}
+            if "oldest_message_id" not in ch_cols:
+                conn.execute("ALTER TABLE pan115_intel_channels ADD COLUMN oldest_message_id INTEGER NOT NULL DEFAULT 0")
+            if "backfill_done" not in ch_cols:
+                conn.execute("ALTER TABLE pan115_intel_channels ADD COLUMN backfill_done INTEGER NOT NULL DEFAULT 0")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS pan115_intel_items (
@@ -237,7 +245,7 @@ def extract_115_entries_from_tg_page(page_html: str, default_channel: str = "") 
     max_msg_id = 0
 
     for chunk in chunks:
-        if not any(h in chunk for h in ("115.com/s/", "115cdn.com/s/", "anxia.com/s/")):
+        if not any(h in chunk for h in ("115.com/s/", "115cdn.com/s/", "115cdn.net/s/", "115vod.com/s/", "anxia.com/s/")):
             pm_only = re.search(r'data-post="([^"/]+)/(\d+)"', chunk)
             if pm_only:
                 max_msg_id = max(max_msg_id, int(pm_only.group(2)))
@@ -530,24 +538,43 @@ def harvest_channels_backfill(
     pages_per_channel: int = 25,
     max_workers: int = 4,
     timeout: int = 14,
+    continue_from_oldest: bool = True,
 ) -> Dict[str, Any]:
-    """全频道深度历史回溯抓取：忽略现有高水位，沿 `?before=<min_id>` 向历史翻页补全本地无广告 115 影视库。
-    安全不倒退已有的 `last_message_id` 增量游标，遇空页或频道起点自动提前终止。
+    """全频道断点续爬深度历史回溯：沿 `oldest_message_id` 向历史持续翻页搬空全部历史 115 资源。
+    - `continue_from_oldest=True`：从上次已爬到的 `oldest_message_id` 继续往更早翻页，永不重复抓旧页；
+    - 到达频道最早一条消息时自动标记 `backfill_done=1`；
+    - 绝不倒退已有高水位 `last_message_id`，不影响每日增量追新。
     """
-    channels = [c for c in list_intel_channels(db_path) if int(c.get("enabled") or 0) == 1]
+    ensure_intel_tables(db_path)
+    all_chs = [c for c in list_intel_channels(db_path) if int(c.get("enabled") or 0) == 1]
+    channels = (
+        [c for c in all_chs if int(c.get("backfill_done") or 0) == 0]
+        if continue_from_oldest
+        else all_chs
+    )
     if not channels:
-        return {"ok": True, "mode": "backfill", "channels_polled": 0, "harvested_count": 0, "errors": {}}
+        return {
+            "ok": True,
+            "mode": "backfill",
+            "channels_polled": 0,
+            "harvested_count": 0,
+            "all_backfill_done": True,
+            "errors": {},
+            "stats": get_intel_stats(db_path),
+        }
 
     opener = build_http_opener(proxy_url)
     ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
-    max_pages = max(1, min(60, int(pages_per_channel or 25)))
+    max_pages = max(1, min(120, int(pages_per_channel or 25)))
 
-    def _backfill_one(ch: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]], int, int, str]:
+    def _backfill_one(ch: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]], int, int, bool, int, str]:
         cid = ch["channel_id"]
         collected: List[Dict[str, Any]] = []
         newest_id = int(ch.get("last_message_id") or 0)
-        before_cursor = 0
+        oldest_id = int(ch.get("oldest_message_id") or 0) if continue_from_oldest else 0
+        before_cursor = oldest_id
         pages_done = 0
+        reached_origin = False
         try:
             for page_idx in range(max_pages):
                 url = f"https://t.me/s/{urllib.parse.quote(cid)}"
@@ -566,52 +593,63 @@ def harvest_channels_backfill(
 
                 msg_ids = [int(m) for m in re.findall(rf'data-post="{re.escape(cid)}/(\d+)"', page_html)]
                 if not msg_ids:
+                    reached_origin = True
                     break
                 min_id = min(msg_ids)
+                if oldest_id == 0 or min_id < oldest_id:
+                    oldest_id = min_id
                 if before_cursor > 0 and min_id >= before_cursor:
+                    reached_origin = True
                     break
                 before_cursor = min_id
                 if min_id <= 1:
+                    reached_origin = True
                     break
-                # 若前 3 页连续 0 条 115 链接，说明该频道不发直链 115，提前止损
-                if page_idx == 2 and not collected:
+                # 首次冷爬若前 3 页连续 0 条 115 链接且库内无记录，提前止损
+                if page_idx == 2 and not collected and int(ch.get("total_harvested") or 0) == 0:
+                    reached_origin = True
                     break
                 if page_idx + 1 < max_pages:
-                    time.sleep(0.2)
-            return cid, collected, newest_id, pages_done, ""
+                    time.sleep(0.18)
+            return cid, collected, newest_id, oldest_id, reached_origin, pages_done, ""
         except Exception as exc:
-            return cid, collected, newest_id, pages_done, str(exc)[:120]
+            return cid, collected, newest_id, oldest_id, False, pages_done, str(exc)[:120]
 
     all_collected: List[Dict[str, Any]] = []
-    ch_updates: List[Tuple[int, int, int, str]] = []
+    ch_updates: List[Tuple[int, int, int, int, str]] = []
     errors: Dict[str, str] = {}
     pages_map: Dict[str, int] = {}
     now_ts = int(time.time())
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(8, int(max_workers)))) as pool:
-        for cid, items, newest_id, pages_done, err in pool.map(_backfill_one, channels):
+        for cid, items, newest_id, oldest_id, reached_origin, pages_done, err in pool.map(_backfill_one, channels):
             pages_map[cid] = pages_done
             if err:
                 errors[cid] = err
             if items:
                 all_collected.extend(items)
-            ch_updates.append((newest_id, now_ts, len(items), cid))
+            ch_updates.append((newest_id, oldest_id, 1 if reached_origin else 0, now_ts, cid))
 
     saved_count = _upsert_intel_entries(db_path, all_collected)
     conn = sqlite3.connect(db_path, timeout=20)
     try:
-        for newest_id, sync_ts, delta_cnt, cid in ch_updates:
+        for newest_id, oldest_id, done_flag, sync_ts, cid in ch_updates:
             conn.execute(
                 """
                 UPDATE pan115_intel_channels
                 SET last_message_id = MAX(last_message_id, ?),
+                    oldest_message_id = CASE
+                        WHEN ? > 0 AND (oldest_message_id = 0 OR ? < oldest_message_id) THEN ?
+                        ELSE oldest_message_id
+                    END,
+                    backfill_done = CASE WHEN ? = 1 THEN 1 ELSE backfill_done END,
                     last_synced_at = ?,
                     total_harvested = (
                         SELECT COUNT(*) FROM pan115_intel_items WHERE channel_id = ?
                     )
                 WHERE channel_id = ?
                 """,
-                (newest_id, sync_ts, cid, cid),
+                (newest_id, oldest_id, oldest_id, oldest_id, done_flag, sync_ts, cid, cid),
             )
         conn.commit()
     finally:
@@ -626,6 +664,21 @@ def harvest_channels_backfill(
         "errors": errors,
         "stats": get_intel_stats(db_path),
     }
+
+
+def lookup_intel_item_by_code(db_path: str, share_code: str) -> Optional[Dict[str, Any]]:
+    """按 share_code 精确查找情报库条目（供 TG 内联按钮一键转存与秒生 STRM 回调使用）。"""
+    sc = str(share_code or "").strip()
+    if not sc:
+        return None
+    ensure_intel_tables(db_path)
+    conn = sqlite3.connect(db_path, timeout=15)
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute("SELECT * FROM pan115_intel_items WHERE share_code = ? LIMIT 1", (sc,)).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
 
 
 def prune_stale_dead_intel_items(db_path: str, dead_older_than_days: int = 30) -> int:
