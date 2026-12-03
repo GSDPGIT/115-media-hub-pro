@@ -30,7 +30,11 @@ from ..services.cloud_healer import (
     patrol_and_heal_dead_links,
     search_five_clouds_matrix,
 )
-from ..services.danmu_gateway import fetch_dandanplay_danmaku
+from ..services.danmu_gateway import (
+    fetch_dandanplay_danmaku,
+    resolve_emby_item_for_danmu,
+    write_danmu_ass_file,
+)
 from ..services.emby_302_proxy import (
     GLOBAL_302_CACHE,
     extract_emby_caller_token,
@@ -280,6 +284,9 @@ async def api_intel_save_to_115(request: Request) -> Response:
                 emby_api_key=emby_key,
                 db_path=DB_PATH,
                 title_hint=title_hint,
+                tmdb_api_key=str(cfg.get("tmdb_api_key") or ""),
+                proxy_url=_get_tg_proxy_url(cfg),
+                danmu_api_base=str(pro.get("danmu_api_base") or ""),
             )
         else:
             res = await asyncio.to_thread(save_115_share_to_drive, _get_115_cookie(cfg), sc, pw, target_cid)
@@ -562,6 +569,9 @@ async def api_danmu_fetch(request: Request) -> Response:
             str(pro.get("dandan_app_id") or ""),
             sec,
         )
+        if save_xml and res.get("ok") and res.get("comments"):
+            ass_abs = os.path.splitext(save_xml)[0] + ".danmu.zh.ass"
+            res["ass_saved"] = await asyncio.to_thread(write_danmu_ass_file, res["comments"], ass_abs)
         return JSONResponse(content=res)
     except Exception as exc:
         return JSONResponse(status_code=400, content={"ok": False, "msg": redact_secrets_in_text(str(exc), [sec])})
@@ -619,6 +629,69 @@ async def public_danmu_fetch_for_web_player(request: Request, title: str = "", e
             return JSONResponse(content=res)
         except Exception as exc:
             return JSONResponse(status_code=502, content={"ok": False, "msg": redact_secrets_in_text(str(exc), [sec])})
+
+
+@public_ultimate_router.get("/api/pro/danmu/auto-by-emby-item")
+async def public_danmu_auto_by_emby_item(request: Request, item_id: str = "") -> Response:
+    """Emby Web `/emby302` 开播零点击自动拉取全网弹幕：根据 ItemId 反查剧名与集号并匹配弹幕（严格受 Emby 令牌/会话保护）。"""
+    iid = str(item_id or "").strip()
+    if not iid or len(iid) > 64:
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "缺少合法 Emby item_id"})
+
+    cfg = get_config()
+    pro = _get_pro_cfg(cfg)
+    emby_url, emby_key = resolve_emby_server_config(pro, cfg)
+    has_admin_session = is_valid_admin_session(request, cfg)
+    if not has_admin_session:
+        caller_tk = extract_emby_caller_token(dict(request.query_params), dict(request.headers))
+        valid_emby = await asyncio.to_thread(_verify_emby_user_token_light, emby_url, caller_tk)
+        if not valid_emby:
+            return JSONResponse(status_code=401, content={"ok": False, "msg": "需要有效的 Emby 播放令牌或登录会话"})
+
+    if not (emby_url and emby_key):
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "尚未配置 Emby 地址或 API Key"})
+
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.time()
+    cache_key = (f"emby_item:{iid}", 0)
+    with _DANMU_LOCK:
+        hits = [t for t in _DANMU_IP_HITS.get(client_ip, []) if now - t < 60.0]
+        if len(hits) >= 30:
+            return JSONResponse(status_code=429, content={"ok": False, "msg": "弹幕请求频率过高，请稍后重试"})
+        hits.append(now)
+        _DANMU_IP_HITS[client_ip] = hits
+
+        cached = _DANMU_RESULT_CACHE.get(cache_key)
+        if cached and now < cached[0]:
+            _DANMU_RESULT_CACHE.move_to_end(cache_key)
+            return JSONResponse(content=cached[1])
+
+    sec = str(pro.get("dandan_app_secret") or "")
+    async with _DANMU_PUBLIC_SEM:
+        try:
+            meta = await asyncio.to_thread(resolve_emby_item_for_danmu, emby_url, emby_key, iid)
+            title = str(meta.get("title") or "").strip()
+            ep = max(1, int(meta.get("episode") or 1))
+            if not title:
+                return JSONResponse(content={"ok": True, "matched": False, "count": 0, "comments": [], "msg": "未查到 Emby 条目片名"})
+            res = await asyncio.to_thread(
+                fetch_dandanplay_danmaku,
+                title,
+                ep,
+                "",
+                str(pro.get("danmu_api_base") or ""),
+                str(pro.get("dandan_app_id") or ""),
+                sec,
+            )
+            res["resolved_title"] = title
+            res["resolved_episode"] = ep
+            with _DANMU_LOCK:
+                _DANMU_RESULT_CACHE[cache_key] = (time.time() + 900.0, res)
+                while len(_DANMU_RESULT_CACHE) > 256:
+                    _DANMU_RESULT_CACHE.popitem(last=False)
+            return JSONResponse(content=res)
+        except Exception as exc:
+            return JSONResponse(status_code=502, content={"ok": False, "msg": redact_secrets_in_text(str(exc), [sec, emby_key])})
 
 
 # ============================================================

@@ -1,8 +1,8 @@
 {
-  "version": "0.18.0",
-  "buildDate": "2026-12-04T01:15:00+08:00",
+  "version": "0.19.0",
+  "buildDate": "2026-12-04T02:15:00+08:00",
   "notes": [
-    "发布 0.18.0：TG 搜片结果新增内联一键转存刷Emby/免转存秒生STRM按钮；自动清理旧菜单并注册TG命令；支持全历史断点续爬扩容万级115资源库；新增DeepSeek本地外语字幕一键双语精翻刷Emby、云端音频转写翻译及实时同声传译配音台"
+    "发布 0.19.0：TMDB智能国别分类与剧集同目录合并入库；搜片支持单集/区间筛选(E01-E12/第6-12集)与「合集优先+单集同源主源优先、缺集次优补漏」强迫症去重排序；TG新增翻页按钮与一键打包全存；Emby Web /emby302 开播零点击自动弹幕+一键开关，并支持.xml+.danmu.zh.ass全客户端弹幕落地"
   ],
   "changelogUrl": "https://github.com/GSDPGIT/115-media-hub-pro/commits/main",
   "projectUrl": "https://github.com/GSDPGIT/115-media-hub-pro"

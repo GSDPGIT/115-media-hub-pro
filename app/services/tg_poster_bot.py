@@ -372,9 +372,140 @@ def _ensure_tg_bot_table(db_path: str) -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS pro_tg_search_sessions (
+                session_id TEXT PRIMARY KEY,
+                keyword TEXT NOT NULL DEFAULT '',
+                filter_label TEXT NOT NULL DEFAULT '',
+                items_json TEXT NOT NULL DEFAULT '[]',
+                created_at INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
         conn.commit()
     finally:
         conn.close()
+
+
+def _save_tg_search_session(
+    db_path: str,
+    keyword: str,
+    filter_label: str,
+    items: Sequence[Dict[str, Any]],
+) -> str:
+    import secrets as _sec
+
+    sid = _sec.token_hex(4)
+    now_ts = int(time.time())
+    compact = [
+        {
+            "share_code": str(it.get("share_code") or ""),
+            "receive_code": str(it.get("receive_code") or ""),
+            "share_url": str(it.get("share_url") or ""),
+            "clean_title": str(it.get("clean_title") or ""),
+            "resolution": str(it.get("resolution") or ""),
+            "total_gb": float(it.get("total_gb") or 0.0),
+            "alive_status": str(it.get("alive_status") or "unknown"),
+            "channel_id": str(it.get("channel_id") or ""),
+            "is_pack": bool(it.get("_is_pack")),
+            "is_fallback": bool(it.get("_is_fallback_source")),
+        }
+        for it in items
+        if it.get("share_code")
+    ]
+    conn = sqlite3.connect(db_path, timeout=15)
+    try:
+        conn.execute("DELETE FROM pro_tg_search_sessions WHERE created_at < ?", (now_ts - 21600,))
+        conn.execute(
+            "INSERT OR REPLACE INTO pro_tg_search_sessions(session_id, keyword, filter_label, items_json, created_at) VALUES (?, ?, ?, ?, ?)",
+            (sid, keyword[:120], filter_label[:40], json.dumps(compact, ensure_ascii=False), now_ts),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return sid
+
+
+def _load_tg_search_session(db_path: str, session_id: str) -> Optional[Dict[str, Any]]:
+    conn = sqlite3.connect(db_path, timeout=15)
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute(
+            "SELECT session_id, keyword, filter_label, items_json, created_at FROM pro_tg_search_sessions WHERE session_id = ?",
+            (str(session_id or "").strip(),),
+        ).fetchone()
+        if not row:
+            return None
+        return {
+            "session_id": row["session_id"],
+            "keyword": row["keyword"],
+            "filter_label": row["filter_label"],
+            "items": json.loads(row["items_json"] or "[]"),
+            "created_at": int(row["created_at"] or 0),
+        }
+    finally:
+        conn.close()
+
+
+def _render_tg_search_page(
+    session_id: str,
+    keyword: str,
+    filter_label: str,
+    items: Sequence[Dict[str, Any]],
+    page: int = 1,
+    page_size: int = 6,
+) -> tuple[str, Optional[Dict[str, Any]]]:
+    total = len(items)
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    cur_page = max(1, min(total_pages, int(page or 1)))
+    start = (cur_page - 1) * page_size
+    page_items = list(items[start : start + page_size])
+
+    flt_txt = f" · 区间 {html.escape(filter_label)}" if filter_label else ""
+    lines = [
+        f"🔎 <b>{html.escape(keyword)}</b>{flt_txt}（第 {cur_page}/{total_pages} 页 · 共 {total} 条 · 同源优选）"
+    ]
+    kb_rows: List[List[Dict[str, str]]] = []
+    for offset_idx, it in enumerate(page_items):
+        idx = start + offset_idx + 1
+        st = "✅存活" if it.get("alive_status") == "valid" else ("❌失效" if it.get("alive_status") == "dead" else "⏳待验")
+        gb = f" · {it['total_gb']}GB" if it.get("total_gb") else ""
+        res_tag = f" · {it['resolution']}" if it.get("resolution") else ""
+        pack_tag = "📦合集 · " if it.get("is_pack") else ("🧩补漏 · " if it.get("is_fallback") else "")
+        sc = str(it.get("share_code") or "")
+        lines.append(
+            f"{idx}. <b>{html.escape(str(it.get('clean_title') or sc)[:46])}</b> [{pack_tag}{st}{res_tag}{gb}]\n"
+            f"<code>{html.escape(str(it.get('share_url') or ''))}</code>"
+        )
+        if sc and it.get("alive_status") != "dead":
+            kb_rows.append([
+                {"text": f"📥 #{idx} 一键转存刷Emby", "callback_data": f"save:{sc}"},
+                {"text": f"⚡ #{idx} 免转存秒生STRM", "callback_data": f"strm:{sc}"},
+            ])
+
+    # 翻页控制栏
+    if total_pages > 1:
+        nav_row: List[Dict[str, str]] = []
+        if cur_page > 1:
+            nav_row.append({"text": "⬅️ 上一页", "callback_data": f"pg:{session_id}:{cur_page - 1}"})
+        nav_row.append({"text": f"📄 {cur_page}/{total_pages} (共{total}条)", "callback_data": "noop"})
+        if cur_page < total_pages:
+            nav_row.append({"text": "➡️ 下一页", "callback_data": f"pg:{session_id}:{cur_page + 1}"})
+        kb_rows.append(nav_row)
+
+    # 追剧党专属：一键全存本页 / 一键打包全存全部
+    if len(page_items) >= 2:
+        batch_row: List[Dict[str, str]] = [
+            {"text": f"📦 一键全存本页 ({len(page_items)}项)", "callback_data": f"savepg:{session_id}:{cur_page}"}
+        ]
+        if total > len(page_items):
+            cap_n = min(total, 30)
+            batch_row.append({"text": f"🚀 一键全存全部 ({cap_n}项)", "callback_data": f"saveall:{session_id}"})
+        kb_rows.append(batch_row)
+
+    markup = {"inline_keyboard": kb_rows} if kb_rows else None
+    return "\n\n".join(lines), markup
 
 
 def _is_authorized_tg_sender(
@@ -418,6 +549,8 @@ def poll_telegram_bot_commands_once(
     strm_play_secret: str = "",
     emby_url: str = "",
     emby_api_key: str = "",
+    tmdb_api_key: str = "",
+    danmu_api_base: str = "",
 ) -> int:
     """受控双向 Telegram 遥控机器人（默认关闭，开启后严格校验发送者身份并在 SQLite 持久化幂等状态）。"""
     if not commands_enabled:
@@ -520,7 +653,146 @@ def poll_telegram_bot_commands_once(
 
             attempt_no = prev_attempts + 1
             try:
-                if cb_data.startswith("save:"):
+                if cb_data == "noop":
+                    try:
+                        _tg_api_post_json(tk, "answerCallbackQuery", {"callback_query_id": cb_id}, proxy_url=proxy_url)
+                    except Exception:
+                        pass
+                elif cb_data.startswith("pg:"):
+                    parts_pg = cb_data.split(":")
+                    sid = parts_pg[1] if len(parts_pg) > 1 else ""
+                    target_pg = int(parts_pg[2]) if len(parts_pg) > 2 and parts_pg[2].isdigit() else 1
+                    sess = _load_tg_search_session(db_path, sid)
+                    if not sess:
+                        _tg_api_post_json(tk, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "搜索结果已过期，请重新 /search"}, proxy_url=proxy_url)
+                    else:
+                        items_s = list(sess.get("items") or [])
+                        # 对翻到的目标页中未验活的链接懒验活
+                        p_size = 6
+                        st_i = max(0, (target_pg - 1) * p_size)
+                        slice_items = items_s[st_i : st_i + p_size]
+                        need_v = [
+                            {"share_code": it["share_code"], "receive_code": it.get("receive_code", "")}
+                            for it in slice_items
+                            if it.get("receive_code") and it.get("alive_status") == "unknown"
+                        ]
+                        if need_v:
+                            try:
+                                from .pan115_intel_hub import verify_115_links_batch
+
+                                vmap = {v["share_code"]: v for v in verify_115_links_batch(db_path, need_v, cookie=cookie_115, max_workers=4)}
+                                for it in items_s:
+                                    vr = vmap.get(it.get("share_code"))
+                                    if vr:
+                                        it["alive_status"] = vr.get("alive_status", it["alive_status"])
+                                        if vr.get("total_gb"):
+                                            it["total_gb"] = vr["total_gb"]
+                                        if vr.get("detected_resolution") and not it.get("resolution"):
+                                            it["resolution"] = vr["detected_resolution"]
+                                conn_u = sqlite3.connect(db_path, timeout=15)
+                                try:
+                                    conn_u.execute(
+                                        "UPDATE pro_tg_search_sessions SET items_json = ? WHERE session_id = ?",
+                                        (json.dumps(items_s, ensure_ascii=False), sid),
+                                    )
+                                    conn_u.commit()
+                                finally:
+                                    conn_u.close()
+                            except Exception:
+                                pass
+                        page_txt, page_mk = _render_tg_search_page(
+                            sid, sess["keyword"], sess["filter_label"], items_s, page=target_pg, page_size=p_size
+                        )
+                        try:
+                            _tg_api_post_json(tk, "answerCallbackQuery", {"callback_query_id": cb_id, "text": f"已切换至第 {target_pg} 页"}, proxy_url=proxy_url)
+                        except Exception:
+                            pass
+                        edit_payload: Dict[str, Any] = {
+                            "chat_id": cb_chat.get("id") or auth_cid,
+                            "message_id": cb_msg.get("message_id"),
+                            "text": page_txt,
+                            "parse_mode": "HTML",
+                            "disable_web_page_preview": True,
+                        }
+                        if page_mk:
+                            edit_payload["reply_markup"] = page_mk
+                        _tg_api_post_json(tk, "editMessageText", edit_payload, proxy_url=proxy_url)
+                elif cb_data.startswith(("savepg:", "saveall:")):
+                    if not allow_save_command:
+                        _tg_api_post_json(tk, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "未开启网盘写入权限"}, proxy_url=proxy_url)
+                    else:
+                        parts_b = cb_data.split(":")
+                        sid = parts_b[1] if len(parts_b) > 1 else ""
+                        sess = _load_tg_search_session(db_path, sid)
+                        if not sess:
+                            _tg_api_post_json(tk, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "搜索结果已过期，请重新 /search"}, proxy_url=proxy_url)
+                        else:
+                            all_items = [it for it in (sess.get("items") or []) if it.get("share_code") and it.get("alive_status") != "dead"]
+                            if cb_data.startswith("savepg:"):
+                                pg_n = int(parts_b[2]) if len(parts_b) > 2 and parts_b[2].isdigit() else 1
+                                batch_targets = all_items[(pg_n - 1) * 6 : pg_n * 6]
+                            else:
+                                batch_targets = all_items[:30]
+                            try:
+                                _tg_api_post_json(
+                                    tk,
+                                    "answerCallbackQuery",
+                                    {"callback_query_id": cb_id, "text": f"📦 正在批量转存 {len(batch_targets)} 项并归并同一剧集目录..."},
+                                    proxy_url=proxy_url,
+                                )
+                            except Exception:
+                                pass
+                            from .pan115_intel_hub import save_115_share_and_sync_emby, trigger_emby_library_refresh
+
+                            ok_cnt = 0
+                            fail_cnt = 0
+                            total_strm = 0
+                            total_dm = 0
+                            last_subroot = ""
+                            for idx_b, bt in enumerate(batch_targets):
+                                try:
+                                    # 仅在最后一项触发 Emby 刷新，避免连续 12 次刷新请求
+                                    is_last = idx_b == len(batch_targets) - 1
+                                    sres = save_115_share_and_sync_emby(
+                                        cookie=cookie_115,
+                                        share_code=str(bt.get("share_code") or ""),
+                                        receive_code=str(bt.get("receive_code") or ""),
+                                        target_cid=default_save_cid,
+                                        strm_root=strm_root,
+                                        strm_proxy_base_url=strm_proxy_base_url,
+                                        strm_play_secret=strm_play_secret,
+                                        emby_url=emby_url if is_last else "",
+                                        emby_api_key=emby_api_key if is_last else "",
+                                        db_path=db_path,
+                                        title_hint=str(bt.get("clean_title") or sess.get("keyword") or ""),
+                                        tmdb_api_key=tmdb_api_key,
+                                        proxy_url=proxy_url,
+                                        danmu_api_base=danmu_api_base,
+                                    )
+                                    ok_cnt += 1
+                                    total_strm += int(sres.get("strm_created") or 0)
+                                    total_dm += int(sres.get("danmu_saved") or 0)
+                                    if sres.get("emby_subroot"):
+                                        last_subroot = str(sres["emby_subroot"])
+                                except Exception:
+                                    fail_cnt += 1
+                            if ok_cnt > 0 and emby_url and emby_api_key:
+                                try:
+                                    trigger_emby_library_refresh(emby_url, emby_api_key)
+                                except Exception:
+                                    pass
+                            sub_info = f"\n📂 归类目录：<code>{html.escape(last_subroot)}</code>" if last_subroot else ""
+                            dm_info = f"\n💬 自动落地弹幕：<b>{total_dm}</b> 集（.xml + .ass）" if total_dm > 0 else ""
+                            send_telegram_photo_or_text(
+                                tk,
+                                auth_cid,
+                                f"📦 <b>一键打包转存完成！</b>\n"
+                                f"🎬 {html.escape(sess.get('keyword') or '')}\n"
+                                f"✅ 成功转存：<b>{ok_cnt}</b> 项" + (f"（跳过/失败 {fail_cnt} 项）" if fail_cnt else "") +
+                                f"\n⚡ 共秒生 <b>{total_strm}</b> 个 STRM 并已通知 Emby 合并刷新！{sub_info}{dm_info}",
+                                **_send_kw,
+                            )
+                elif cb_data.startswith("save:"):
                     if not allow_save_command:
                         _tg_api_post_json(tk, "answerCallbackQuery", {"callback_query_id": cb_id, "text": "未开启网盘写入权限"}, proxy_url=proxy_url)
                     else:
@@ -546,10 +818,19 @@ def poll_telegram_bot_commands_once(
                             emby_api_key=emby_api_key,
                             db_path=db_path,
                             title_hint=t_hint,
+                            tmdb_api_key=tmdb_api_key,
+                            proxy_url=proxy_url,
+                            danmu_api_base=danmu_api_base,
                         )
                         strm_n = int(sres.get("strm_created") or 0)
                         emby_ok = bool(sres.get("emby_refreshed"))
+                        subroot = str(sres.get("emby_subroot") or "")
+                        dm_n = int(sres.get("danmu_saved") or 0)
                         extra = f"\n⚡ 已秒生 <b>{strm_n}</b> 个 STRM" + (" 并通知 Emby 刷新，约 3~5 秒即可播放！" if emby_ok else "") if strm_n > 0 else ""
+                        if subroot:
+                            extra += f"\n📂 归类目录：<code>{html.escape(subroot)}</code>"
+                        if dm_n > 0:
+                            extra += f"\n💬 自动落地弹幕：<b>{dm_n}</b> 集（.xml + .ass）"
                         send_telegram_photo_or_text(
                             tk,
                             auth_cid,
@@ -638,7 +919,12 @@ def poll_telegram_bot_commands_once(
                 parts = text.split(None, 1)
                 kw = parts[1].strip() if len(parts) > 1 else ""
                 if not kw:
-                    send_telegram_photo_or_text(tk, auth_cid, "🔎 用法：<code>/search 剧名或电影名</code>（如 <code>/search 庆余年</code>），搜到后直接点下方按钮即可一键转存并在 Emby 播放！", **_send_kw)
+                    send_telegram_photo_or_text(
+                        tk,
+                        auth_cid,
+                        "🔎 用法：\n• <code>/search 庆余年</code>（合集优先 + 单集同源去重）\n• <code>/search 黑手党时代 E08</code>（搜单集）\n• <code>/search 黑手党时代 E01-E12</code> 或 <code>第6-12集</code>（按区间筛选 + 一键全存）",
+                        **_send_kw,
+                    )
                 else:
                     from .pan115_intel_hub import search_115_intel
 
@@ -646,36 +932,24 @@ def poll_telegram_bot_commands_once(
                         db_path=db_path,
                         keyword=kw,
                         live_remote=True,
-                        auto_verify_top=5,
+                        auto_verify_top=6,
                         cookie=cookie_115,
                         proxy_url=proxy_url,
-                        limit=5,
+                        limit=48,
+                        prefer_single_source=True,
                     )
                     items = res.get("items") or []
                     if not items:
                         send_telegram_photo_or_text(tk, auth_cid, f"🔎 未检索到 <b>{html.escape(kw)}</b> 的有效 115 资源", **_send_kw)
                     else:
-                        lines = [f"🔎 <b>{html.escape(kw)} · 实时验活结果（点下方按钮一键入库播放）</b>"]
-                        kb_rows: List[List[Dict[str, str]]] = []
-                        for idx, it in enumerate(items[:5], 1):
-                            st = "✅存活" if it.get("alive_status") == "valid" else ("❌失效" if it.get("alive_status") == "dead" else "⏳待验")
-                            gb = f" · {it['total_gb']}GB" if it.get("total_gb") else ""
-                            res_tag = f" · {it['resolution']}" if it.get("resolution") else ""
-                            sc = str(it.get("share_code") or "")
-                            lines.append(
-                                f"{idx}. <b>{html.escape(it['clean_title'][:44])}</b> [{st}{res_tag}{gb}]\n"
-                                f"<code>{html.escape(it['share_url'])}</code>"
-                            )
-                            if sc and it.get("alive_status") != "dead":
-                                kb_rows.append([
-                                    {"text": f"📥 #{idx} 一键转存刷Emby", "callback_data": f"save:{sc}"},
-                                    {"text": f"⚡ #{idx} 免转存秒生STRM", "callback_data": f"strm:{sc}"},
-                                ])
-                        markup = {"inline_keyboard": kb_rows} if kb_rows else None
+                        flt_lbl = str(res.get("episode_filter") or "")
+                        disp_kw = str(res.get("base_keyword") or kw)
+                        sid = _save_tg_search_session(db_path, disp_kw, flt_lbl, items)
+                        page_txt, markup = _render_tg_search_page(sid, disp_kw, flt_lbl, items, page=1, page_size=6)
                         send_telegram_photo_or_text(
                             tk,
                             auth_cid,
-                            "\n\n".join(lines),
+                            page_txt,
                             **({"reply_markup": markup} if markup else {}),
                             **_send_kw,
                         )
@@ -704,10 +978,19 @@ def poll_telegram_bot_commands_once(
                             emby_url=emby_url,
                             emby_api_key=emby_api_key,
                             db_path=db_path,
+                            tmdb_api_key=tmdb_api_key,
+                            proxy_url=proxy_url,
+                            danmu_api_base=danmu_api_base,
                         )
                         strm_n = int(sres.get("strm_created") or 0)
                         emby_ok = bool(sres.get("emby_refreshed"))
+                        subroot = str(sres.get("emby_subroot") or "")
+                        dm_n = int(sres.get("danmu_saved") or 0)
                         extra = f"\n⚡ 已自动生成 <b>{strm_n}</b> 个 STRM" + (" 并通知 Emby 刷新，约 3~5 秒即可播放！" if emby_ok else "") if strm_n > 0 else ""
+                        if subroot:
+                            extra += f"\n📂 归类目录：<code>{html.escape(subroot)}</code>"
+                        if dm_n > 0:
+                            extra += f"\n💬 自动落地弹幕：<b>{dm_n}</b> 集（.xml + .ass）"
                         send_telegram_photo_or_text(
                             tk,
                             auth_cid,

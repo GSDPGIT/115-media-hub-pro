@@ -885,6 +885,264 @@ def verify_115_links_batch(
     return results
 
 
+_PACK_HINT_RE = re.compile(
+    r"(?:全\s*\d+\s*[集话期]|更至\s*\d+|更新至\s*\d+|合集|全季|全\s*\d+\s*季|"
+    r"S\d{1,2}\s*[-~至]\s*S?\d{1,2}|E\d{1,3}\s*[-~至]\s*E?\d{1,3}|第?\d+\s*[-~至到]\s*\d+\s*[集话])",
+    re.I,
+)
+_SINGLE_SE_RE = re.compile(r"(?:^|[\s._\-\[\(【])S(\d{1,2})\s*E(\d{1,3})(?:$|[\s._\-\]\)】])", re.I)
+_SINGLE_EP_RE = re.compile(r"(?:^|[\s._\-\[\(【])(?:EP?|第\s*)(\d{1,3})(?:\s*[集话]|(?=$|[\s._\-\]\)】]))", re.I)
+_REL_GROUP_RE = re.compile(
+    r"(?:-|@)(GPTHD|HHWEB|ADWeb|FRDS|QHstudio|HDSky|HDS|CHD|WiKi|MTeam|OurBits|CMCT|BMDru|UBits|Pter|Audiences|ZmWeb|CatEDU|BeiTai|FROGWeb|PTerWEB|MWeb|Hares|DreamHD|OPS|NTb|FLUX|playWEB|EVO|SPARKS)\b",
+    re.I,
+)
+_FORMAT_TOKEN_RE = re.compile(r"\b(REMUX|BluRay|BDRip|WEB-DL|WEBRip|HDTV|NF|DSNP|ATVP|AMZN|HQ)\b", re.I)
+
+
+def parse_intel_search_query(raw_query: str) -> Dict[str, Any]:
+    """解析搜索词中的单集/区间过滤语法：支持 `E08`、`S01E05`、`E01-E12`、`S01E05-E10`、`第6-12集`、`第6集到第12集`。"""
+    text = str(raw_query or "").strip()
+    season: Optional[int] = None
+    ep_start: Optional[int] = None
+    ep_end: Optional[int] = None
+    base = text
+
+    patterns: List[Tuple[re.Pattern[str], str]] = [
+        (re.compile(r"(?:^|\s)S(\d{1,2})\s*E(\d{1,3})\s*[-~到至]\s*(?:S\d{1,2}\s*)?E?(\d{1,3})(?=\s|$)", re.I), "se_range"),
+        (re.compile(r"(?:^|\s)EP?(\d{1,3})\s*[-~到至]\s*EP?(\d{1,3})(?=\s|$)", re.I), "e_range"),
+        (re.compile(r"(?:^|\s)第?\s*(\d{1,3})\s*[集话]?\s*[-~到至]\s*第?\s*(\d{1,3})\s*[集话](?=\s|$)", re.I), "cn_range"),
+        (re.compile(r"(?:^|\s)S(\d{1,2})\s*E(\d{1,3})(?=\s|$)", re.I), "se_single"),
+        (re.compile(r"(?:^|\s)(?:EP?(\d{1,3})|第\s*(\d{1,3})\s*[集话])(?=\s|$)", re.I), "e_single"),
+    ]
+    for pat, kind in patterns:
+        m = pat.search(base)
+        if not m:
+            continue
+        if kind == "se_range":
+            season = int(m.group(1))
+            ep_start, ep_end = int(m.group(2)), int(m.group(3))
+        elif kind in ("e_range", "cn_range"):
+            ep_start, ep_end = int(m.group(1)), int(m.group(2))
+        elif kind == "se_single":
+            season = int(m.group(1))
+            ep_start = ep_end = int(m.group(2))
+        elif kind == "e_single":
+            val = int(m.group(1) or m.group(2))
+            ep_start = ep_end = val
+        base = (base[: m.start()] + " " + base[m.end() :]).strip()
+        break
+
+    if ep_start is not None and ep_end is not None and ep_start > ep_end:
+        ep_start, ep_end = ep_end, ep_start
+    base = re.sub(r"\s+", " ", base).strip()
+    label = ""
+    if ep_start is not None:
+        s_pref = f"S{season:02d}" if season else ""
+        label = f"{s_pref}E{ep_start:02d}" if ep_start == ep_end else f"{s_pref}E{ep_start:02d}-E{ep_end:02d}"
+    return {
+        "raw_query": text,
+        "base_keyword": base or text,
+        "season": season,
+        "ep_start": ep_start,
+        "ep_end": ep_end,
+        "filter_label": label,
+    }
+
+
+def _extract_episode_and_source_meta(item: Dict[str, Any]) -> Dict[str, Any]:
+    title = str(item.get("clean_title") or "")
+    content = str(item.get("clean_content") or "")
+    tags = str(item.get("quality_tags") or "")
+    samples = item.get("sample_files") or []
+    sample_blob = " ".join(str(s) for s in samples[:4])
+    probe = f"{title} {sample_blob}"
+    probe_full = f"{title} {content[:180]} {tags} {sample_blob}"
+
+    vid_cnt = int(item.get("video_count") or 0)
+    is_pack = bool(vid_cnt >= 3 or _PACK_HINT_RE.search(probe))
+
+    season_no: Optional[int] = None
+    ep_no: Optional[int] = None
+    if not is_pack:
+        m_se = _SINGLE_SE_RE.search(probe)
+        if m_se:
+            season_no = int(m_se.group(1))
+            ep_no = int(m_se.group(2))
+        else:
+            m_ep = _SINGLE_EP_RE.search(title)
+            if m_ep:
+                season_no = 1
+                ep_no = int(m_ep.group(1))
+
+    res_norm = str(item.get("resolution") or "").upper()
+    if not res_norm:
+        if re.search(r"(?:2160p|4K|UHD)", probe_full, re.I):
+            res_norm = "4K"
+        elif re.search(r"(?:1440p|2K)", probe_full, re.I):
+            res_norm = "2K"
+        elif re.search(r"1080p", probe_full, re.I):
+            res_norm = "1080P"
+
+    q_score = {"4K": 400.0, "2K": 300.0, "1080P": 200.0}.get(res_norm, 100.0)
+    if re.search(r"REMUX|原盘|BDMV", probe_full, re.I):
+        q_score += 65.0
+    if re.search(r"杜比|DoVi|\bDV\b|Dolby\s*Vision", probe_full, re.I):
+        q_score += 45.0
+    if re.search(r"HDR|HLG|高码", probe_full, re.I):
+        q_score += 25.0
+    if re.search(r"Atmos|全景声|TrueHD|DTS-HD", probe_full, re.I):
+        q_score += 18.0
+    if re.search(r"WEB-DL", probe_full, re.I):
+        q_score += 10.0
+    gb = float(item.get("total_gb") or 0.0)
+    q_score += min(45.0, gb * 1.5)
+
+    rel_m = _REL_GROUP_RE.search(probe_full)
+    fmt_m = _FORMAT_TOKEN_RE.search(probe_full)
+    rel_group = rel_m.group(1).upper() if rel_m else ""
+    fmt_tok = fmt_m.group(1).upper() if fmt_m else ""
+    ch_id = str(item.get("channel_id") or "unknown").strip().lower()
+    # 同源指纹：同一频道 + 同一清晰度 + 同一压制组/发行规格，确保整季单集观感与规格完全统一
+    source_family = f"{ch_id}|{res_norm or 'STD'}|{rel_group or fmt_tok or 'GEN'}"
+    source_label = "·".join(p for p in [f"@{ch_id}", res_norm, rel_group or fmt_tok] if p)
+
+    # 合集估算覆盖集数（用于合集排序）
+    pack_eps = vid_cnt
+    if pack_eps <= 0:
+        m_cov = re.search(r"(?:全|更至|更新至)\s*(\d{1,3})\s*[集话]", probe)
+        if m_cov:
+            pack_eps = int(m_cov.group(1))
+
+    return {
+        "is_pack": is_pack,
+        "pack_eps": pack_eps,
+        "season_no": season_no,
+        "ep_no": ep_no,
+        "quality_score": round(q_score, 2),
+        "source_family": source_family,
+        "source_label": source_label,
+    }
+
+
+def rank_and_dedup_intel_items(
+    items: Sequence[Dict[str, Any]],
+    *,
+    season_filter: Optional[int] = None,
+    ep_start: Optional[int] = None,
+    ep_end: Optional[int] = None,
+    prefer_single_source: bool = True,
+) -> List[Dict[str, Any]]:
+    """影迷强迫症友好排序与去重引擎：
+    1. 合集/全集整包优先；
+    2. 单集按「同源主源优先，缺集次优补漏」去重：优先全套取自覆盖最全、规格最统一的主来源，仅在主源缺集时由次优源补漏，并按集号升序排齐；
+    3. 指定单集/区间搜索时精准过滤并将匹配集号置顶按序展示。
+    """
+    enriched: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+    for raw in items:
+        it = dict(raw)
+        meta = _extract_episode_and_source_meta(it)
+        it["_is_pack"] = meta["is_pack"]
+        it["_season_no"] = meta["season_no"]
+        it["_ep_no"] = meta["ep_no"]
+        it["_source_family"] = meta["source_family"]
+        it["_source_label"] = meta["source_label"]
+        it["_quality_score"] = meta["quality_score"]
+        it["_is_fallback_source"] = False
+        enriched.append((it, meta))
+
+    has_ep_filter = ep_start is not None
+    packs: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+    singles: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+    others: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+
+    for it, meta in enriched:
+        if meta["is_pack"]:
+            if has_ep_filter and season_filter is not None:
+                # 若合集显式标明了不同季号则跳过
+                m_ps = re.search(r"\bS(\d{1,2})\b", str(it.get("clean_title") or ""), re.I)
+                if m_ps and int(m_ps.group(1)) != season_filter:
+                    continue
+            packs.append((it, meta))
+        elif meta["ep_no"] is not None:
+            if has_ep_filter:
+                if season_filter is not None and meta["season_no"] is not None and meta["season_no"] != season_filter:
+                    continue
+                if not (ep_start <= meta["ep_no"] <= (ep_end if ep_end is not None else ep_start)):
+                    continue
+            singles.append((it, meta))
+        else:
+            if not has_ep_filter:
+                others.append((it, meta))
+
+    def _alive_rank(it: Dict[str, Any]) -> int:
+        st = it.get("alive_status")
+        return 0 if st == "valid" else (1 if st == "unknown" else 2)
+
+    packs.sort(
+        key=lambda pair: (
+            _alive_rank(pair[0]),
+            -int(pair[1]["pack_eps"]),
+            -float(pair[1]["quality_score"]),
+            -int(pair[0].get("updated_at") or 0),
+        )
+    )
+    others.sort(
+        key=lambda pair: (
+            _alive_rank(pair[0]),
+            -float(pair[1]["quality_score"]),
+            -int(pair[0].get("updated_at") or 0),
+        )
+    )
+
+    selected_singles: List[Dict[str, Any]] = []
+    if singles:
+        if prefer_single_source:
+            # 按同源指纹分组；每组内对同一 (季, 集) 保留最高分 1 条
+            fam_buckets: Dict[str, Dict[Tuple[int, int], Tuple[Dict[str, Any], Dict[str, Any]]]] = {}
+            for it, meta in singles:
+                fam = meta["source_family"]
+                ep_key = (int(meta["season_no"] or 1), int(meta["ep_no"] or 0))
+                bucket = fam_buckets.setdefault(fam, {})
+                prev = bucket.get(ep_key)
+                if prev is None or (
+                    _alive_rank(it),
+                    -float(meta["quality_score"]),
+                    -int(it.get("updated_at") or 0),
+                ) < (
+                    _alive_rank(prev[0]),
+                    -float(prev[1]["quality_score"]),
+                    -int(prev[0].get("updated_at") or 0),
+                ):
+                    bucket[ep_key] = (it, meta)
+
+            # 按覆盖集数最多 -> 存活数最多 -> 平均画质最高 -> 最新更新 排序，选出主源和次优补漏源
+            ranked_fams = sorted(
+                fam_buckets.items(),
+                key=lambda kv: (
+                    -len(kv[1]),
+                    -sum(1 for it, _ in kv[1].values() if it.get("alive_status") == "valid"),
+                    -(sum(float(m["quality_score"]) for _, m in kv[1].values()) / max(1, len(kv[1]))),
+                    -max(int(it.get("updated_at") or 0) for it, _ in kv[1].values()),
+                ),
+            )
+            covered: Dict[Tuple[int, int], Dict[str, Any]] = {}
+            for fam_idx, (_fam, ep_map) in enumerate(ranked_fams):
+                for ep_key, (it, _meta) in ep_map.items():
+                    if ep_key not in covered:
+                        it["_is_fallback_source"] = fam_idx > 0
+                        covered[ep_key] = it
+            selected_singles = [covered[k] for k in sorted(covered.keys())]
+        else:
+            singles.sort(key=lambda p: (int(p[1]["season_no"] or 1), int(p[1]["ep_no"] or 0), _alive_rank(p[0]), -float(p[1]["quality_score"])))
+            selected_singles = [it for it, _ in singles]
+
+    pack_list = [it for it, _ in packs]
+    other_list = [it for it, _ in others]
+    if has_ep_filter:
+        return selected_singles + pack_list + other_list
+    return pack_list + other_list + selected_singles
+
+
 def search_115_intel(
     db_path: str,
     keyword: str = "",
@@ -896,10 +1154,12 @@ def search_115_intel(
     pansou_url: str = "https://so.252035.xyz",
     proxy_url: str = "",
     limit: int = 60,
+    prefer_single_source: bool = True,
 ) -> Dict[str, Any]:
-    """全网 115 即时搜验一体引擎：本地去广告情报库 + 实时全频道穿透补抓 + 自动验活排序。"""
+    """全网 115 即时搜验一体引擎：支持单集/区间检索 + 合集优先 + 单集同源主源优先/缺集补漏去重排序。"""
     ensure_intel_tables(db_path)
-    kw = str(keyword or "").strip()
+    parsed_q = parse_intel_search_query(keyword)
+    kw = parsed_q["base_keyword"] if parsed_q["raw_query"] else ""
     live_added = 0
 
     # 1. 若有搜索词且开启实时穿透：并发搜 Top 10 活跃 TG 频道 + PanSou，净化后实时入库
@@ -962,8 +1222,9 @@ def search_115_intel(
         if discovered:
             live_added = _upsert_intel_entries(db_path, discovered)
 
-    # 2. 查询本地无广告 SQLite 情报库
+    # 2. 查询本地无广告 SQLite 情报库（拉取更宽候选集以支持同源分组与区间精准匹配）
     verify_n = max(0, min(20, int(auto_verify_top or 0)))
+    fetch_lim = max(80, min(300, int(limit) * 3))
     conn = sqlite3.connect(db_path, timeout=20)
     conn.row_factory = sqlite3.Row
     try:
@@ -994,17 +1255,35 @@ def search_115_intel(
                 updated_at DESC
             LIMIT ?
         """
-        params.append(max(1, min(200, int(limit))))
+        params.append(fetch_lim)
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
     finally:
         conn.close()
 
+    # 预解析字段并先做一次同源/区间排重，确保验活配额优先花在真正展示给用户的 Top 结果上
+    pre_items: List[Dict[str, Any]] = []
+    for r in rows:
+        r["total_gb"] = round(int(r.get("total_size") or 0) / (1024 ** 3), 2)
+        try:
+            r["sample_files"] = json.loads(r.get("sample_files_json") or "[]")
+        except Exception:
+            r["sample_files"] = []
+        pre_items.append(r)
+
+    ranked_pre = rank_and_dedup_intel_items(
+        pre_items,
+        season_filter=parsed_q["season"],
+        ep_start=parsed_q["ep_start"],
+        ep_end=parsed_q["ep_end"],
+        prefer_single_source=prefer_single_source,
+    )
+
     # 3. 对前 N 条尚未验活（或超过 6 小时未复核）的结果实时执行 115 share/snap 验活！
     now_ts = int(time.time())
-    if verify_n > 0 and rows:
+    if verify_n > 0 and ranked_pre:
         need_verify = [
             {"share_code": r["share_code"], "receive_code": r["receive_code"]}
-            for r in rows
+            for r in ranked_pre
             if r.get("receive_code") and (r.get("alive_status") == "unknown" or (now_ts - int(r.get("verified_at") or 0)) > 21600)
         ][:verify_n]
         if need_verify:
@@ -1012,46 +1291,43 @@ def search_115_intel(
                 v["share_code"]: v
                 for v in verify_115_links_batch(db_path, need_verify, cookie=cookie, max_workers=5)
             }
-            for r in rows:
+            for r in pre_items:
                 v = verified_map.get(r["share_code"])
                 if v:
                     r["alive_status"] = v["alive_status"]
                     r["total_size"] = int(v.get("total_size") or r.get("total_size") or 0)
+                    r["total_gb"] = round(int(r["total_size"]) / (1024 ** 3), 2)
                     r["video_count"] = int(v.get("video_count") or r.get("video_count") or 0)
                     if not r.get("resolution") and v.get("detected_resolution"):
                         r["resolution"] = v["detected_resolution"]
                     if v.get("detected_tags"):
                         r["quality_tags"] = v["detected_tags"]
                     if v.get("sample_files"):
-                        r["sample_files_json"] = json.dumps(v["sample_files"], ensure_ascii=False)
+                        r["sample_files"] = v["sample_files"]
 
-    # 过滤掉刚刚验出已死链的结果（当 !only_valid 时把死链沉底或按开关剔除）
-    final_items: List[Dict[str, Any]] = []
-    for r in rows:
-        if only_valid and r.get("alive_status") != "valid":
-            continue
-        r["total_gb"] = round(int(r.get("total_size") or 0) / (1024 ** 3), 2)
-        try:
-            r["sample_files"] = json.loads(r.get("sample_files_json") or "[]")
-        except Exception:
-            r["sample_files"] = []
+    filtered_items = [
+        r for r in pre_items
+        if (not only_valid or r.get("alive_status") == "valid") and r.get("alive_status") != "dead"
+    ]
+    final_ranked = rank_and_dedup_intel_items(
+        filtered_items,
+        season_filter=parsed_q["season"],
+        ep_start=parsed_q["ep_start"],
+        ep_end=parsed_q["ep_end"],
+        prefer_single_source=prefer_single_source,
+    )[: max(1, min(200, int(limit)))]
+
+    for r in final_ranked:
         r.pop("sample_files_json", None)
-        final_items.append(r)
-
-    final_items.sort(
-        key=lambda x: (
-            0 if x.get("alive_status") == "valid" else (1 if x.get("alive_status") == "unknown" else 2),
-            0 if x.get("resolution") == "4K" else (1 if x.get("resolution") == "2K" else 2),
-            -int(x.get("updated_at") or 0),
-        )
-    )
 
     return {
         "ok": True,
-        "keyword": kw,
+        "keyword": parsed_q["raw_query"],
+        "base_keyword": kw,
+        "episode_filter": parsed_q["filter_label"],
         "live_harvested": live_added,
-        "count": len(final_items),
-        "items": final_items,
+        "count": len(final_ranked),
+        "items": final_ranked,
         "stats": get_intel_stats(db_path),
     }
 
@@ -1095,35 +1371,162 @@ def _safe_fs_segment(name: str, fallback: str = "media") -> str:
     return cleaned[:120] or fallback
 
 
-def _choose_auto_emby_subroot(strm_root: str, folder_or_title: str, video_names: Sequence[str]) -> str:
-    """优先复用用户 Emby 已挂载的二级分类目录（零新增库），不存在时自动回退至 `影视相关/新片速递`。"""
+_TMDB_ROUTING_CACHE: Dict[Tuple[str, str, bool], Dict[str, Any]] = {}
+
+
+def _extract_clean_media_name_and_year(raw_title: str) -> Tuple[str, str]:
+    """从分享标题或视频文件名中剥离季集号、分辨率、压制组等噪音，提取规范剧名/片名与年份。"""
+    s = str(raw_title or "").strip()
+    s = re.sub(r"\.(?:mkv|mp4|avi|ts|m2ts|mov|wmv|flv|rmvb|iso|webm)$", "", s, flags=re.I)
+    year_m = re.search(r"[\(\[（\.\s]((?:19|20)\d{2})[\)\]）\.\s]?", s)
+    year = year_m.group(1) if year_m else ""
+    # 在季集号、年份、清晰度或技术规格处截断，避免带入 S01E05 1080P WEB-DL 等后缀
+    cut_pat = re.compile(
+        r"(?:[\s._\-\[\(【]+(?:"
+        r"S\d{1,2}\s*E\d{1,3}(?:\s*[-~]\s*E?\d{1,3})?|"
+        r"S\d{1,2}\b|Season\s*\d+|EP?\s*\d{1,3}|"
+        r"第\s*\d+\s*[季集话]|全\s*\d+\s*[集话]|更至\s*\d+|更新至|"
+        r"(?:19|20)\d{2}\b|2160p|1080p|720p|4K|UHD|REMUX|BluRay|WEB-DL|WEBRip|HDR|DV|HQ"
+        r").*)$",
+        re.I,
+    )
+    cleaned = cut_pat.sub("", s)
+    cleaned = re.sub(r"[\[\(【（]\s*[\]\)】）]", "", cleaned)
+    cleaned = re.sub(r"[._]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -·:：")
+    return cleaned or s[:60], year
+
+
+def _lookup_tmdb_routing_meta(
+    clean_name: str,
+    year: str,
+    is_series: bool,
+    tmdb_api_key: str = "",
+    proxy_url: str = "",
+    timeout: int = 5,
+) -> Dict[str, Any]:
+    """查询 TMDB 获取真实制片国家 (`origin_country`) 与规范中文片名，解决日韩美剧因中文译名被误入华语剧集的问题。"""
+    key = str(tmdb_api_key or "").strip()
+    name = str(clean_name or "").strip()
+    if not (key and name):
+        return {}
+    cache_k = (name.lower(), str(year or ""), bool(is_series))
+    if cache_k in _TMDB_ROUTING_CACHE:
+        return dict(_TMDB_ROUTING_CACHE[cache_k])
+
+    media_ep = "tv" if is_series else "movie"
+    qs_params: Dict[str, str] = {"api_key": key, "query": name, "language": "zh-CN", "include_adult": "false"}
+    if year:
+        qs_params["first_air_date_year" if is_series else "year"] = year
+    url = f"https://api.themoviedb.org/3/search/{media_ep}?{urllib.parse.urlencode(qs_params)}"
+    meta: Dict[str, Any] = {}
+    try:
+        opener = build_http_opener(proxy_url) if proxy_url else None
+        req = urllib.request.Request(url, headers={"User-Agent": "115-Media-Hub-Pro/1.0"})
+        with (opener.open(req, timeout=timeout) if opener else urllib.request.urlopen(req, timeout=timeout)) as r:
+            data = json.loads(r.read().decode("utf-8", "ignore"))
+        results = data.get("results") or []
+        if not results and year:
+            qs_params.pop("first_air_date_year", None)
+            qs_params.pop("year", None)
+            url2 = f"https://api.themoviedb.org/3/search/{media_ep}?{urllib.parse.urlencode(qs_params)}"
+            req2 = urllib.request.Request(url2, headers={"User-Agent": "115-Media-Hub-Pro/1.0"})
+            with (opener.open(req2, timeout=timeout) if opener else urllib.request.urlopen(req2, timeout=timeout)) as r2:
+                results = json.loads(r2.read().decode("utf-8", "ignore")).get("results") or []
+        if results:
+            hit = results[0]
+            countries = [str(c).upper() for c in (hit.get("origin_country") or []) if c]
+            orig_lang = str(hit.get("original_language") or "").lower()
+            # 电影 search 结果通常不含 origin_country，若需精确区分港台/内地/国外，补充一次轻量 detail 查询
+            if not is_series and not countries and hit.get("id"):
+                try:
+                    d_url = f"https://api.themoviedb.org/3/movie/{hit['id']}?{urllib.parse.urlencode({'api_key': key, 'language': 'zh-CN'})}"
+                    d_req = urllib.request.Request(d_url, headers={"User-Agent": "115-Media-Hub-Pro/1.0"})
+                    with (opener.open(d_req, timeout=timeout) if opener else urllib.request.urlopen(d_req, timeout=timeout)) as dr:
+                        d_obj = json.loads(dr.read().decode("utf-8", "ignore"))
+                    countries = [
+                        str(pc.get("iso_3166_1") or "").upper()
+                        for pc in (d_obj.get("production_countries") or [])
+                        if pc.get("iso_3166_1")
+                    ]
+                except Exception:
+                    pass
+            date_str = str(hit.get("first_air_date" if is_series else "release_date") or "")
+            meta = {
+                "tmdb_id": hit.get("id"),
+                "canonical_title": str(hit.get("name" if is_series else "title") or name).strip(),
+                "canonical_year": date_str[:4] if len(date_str) >= 4 else year,
+                "origin_countries": countries,
+                "original_language": orig_lang,
+            }
+    except Exception:
+        meta = {}
+
+    if len(_TMDB_ROUTING_CACHE) > 256:
+        _TMDB_ROUTING_CACHE.clear()
+    _TMDB_ROUTING_CACHE[cache_k] = dict(meta)
+    return meta
+
+
+def _choose_auto_emby_subroot(
+    strm_root: str,
+    folder_or_title: str,
+    video_names: Sequence[str],
+    tmdb_meta: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, bool]:
+    """优先结合 TMDB 真实制片国家/语言与漫威规则，精准路由至用户 Emby 已挂载的 6 大分类目录。返回 `(rel_subroot, is_series)`。"""
     probe = f"{folder_or_title} {' '.join(video_names[:5])}"
     is_series = bool(
         len(video_names) >= 3
-        or re.search(r"(?:S\d{1,2}E\d{1,2}|Season\s*\d+|第\s*\d+\s*[季集]|EP\d{2}|全\d+集)", probe, re.I)
+        or re.search(r"(?:S\d{1,2}\s*E\d{1,3}|Season\s*\d+|第\s*\d+\s*[季集话]|EP\d{2}|全\d+集)", probe, re.I)
     )
-    has_cjk = bool(re.search(r"[\u4e00-\u9fff]{2,}", folder_or_title))
-    is_hk_tw = bool(re.search(r"(?:港版|香港|台版|台湾|粤语|TVB|國粵|国粤)", probe, re.I))
+    meta = tmdb_meta or {}
+    countries = set(str(c).upper() for c in (meta.get("origin_countries") or []))
+    orig_lang = str(meta.get("original_language") or "").lower()
+    is_marvel = bool(
+        re.search(
+            r"(?:marvel|漫威|复仇者联盟|蜘蛛侠|钢铁侠|美国队长|雷神|死侍|毒液|x战警|金刚狼|奇异博士|银河护卫队)",
+            probe,
+            re.I,
+        )
+    )
+
+    is_cn_area = False
+    is_hk_tw_area = False
+    if countries or orig_lang:
+        if countries & {"HK", "TW", "MO"} and not (countries & {"US", "GB", "FR", "JP", "KR"}):
+            is_hk_tw_area = True
+            is_cn_area = True
+        elif "CN" in countries or (orig_lang in ("zh", "cn", "yue", "bo", "za") and not (countries & {"US", "GB", "JP", "KR"})):
+            is_cn_area = True
+    else:
+        # TMDB 不可用时的兜底启发式：显式含日/韩/美/英剧关键词或全英文开头优先归国外，纯中文归华语
+        has_foreign_hint = bool(re.search(r"(?:日剧|韩剧|美剧|英剧|泰剧|Netflix|HBO|BBC|Doctor\s*X|Japanese|Korean)", probe, re.I))
+        has_cjk = bool(re.search(r"[\u4e00-\u9fff]{2,}", folder_or_title))
+        is_hk_tw_area = bool(re.search(r"(?:港版|香港|台版|台湾|粤语|TVB|國粵|国粤)", probe, re.I))
+        is_cn_area = has_cjk and not has_foreign_hint
 
     candidates: List[str] = []
     if is_series:
         candidates = (
             ["影视相关/华语剧集", "影视相关/国外高分剧集"]
-            if has_cjk
+            if is_cn_area
             else ["影视相关/国外高分剧集", "影视相关/华语剧集"]
         )
     else:
-        if is_hk_tw:
+        if is_marvel:
+            candidates = ["影视相关/漫威电影", "影视相关/国外高分电影"]
+        elif is_hk_tw_area:
             candidates = ["影视相关/港台华语电影", "影视相关/内地华语电影", "影视相关/国外高分电影"]
-        elif has_cjk:
+        elif is_cn_area:
             candidates = ["影视相关/内地华语电影", "影视相关/港台华语电影", "影视相关/国外高分电影"]
         else:
             candidates = ["影视相关/国外高分电影", "影视相关/内地华语电影"]
 
     for rel in candidates:
         if os.path.isdir(os.path.join(strm_root, rel)):
-            return rel
-    return "影视相关/新片速递"
+            return rel, is_series
+    return "影视相关/新片速递", is_series
 
 
 def _collect_115_videos_recursive(
@@ -1196,8 +1599,12 @@ def save_115_share_and_sync_emby(
     emby_api_key: str = "",
     db_path: str = "",
     title_hint: str = "",
+    tmdb_api_key: str = "",
+    proxy_url: str = "",
+    danmu_api_base: str = "",
+    auto_danmu: bool = True,
 ) -> Dict[str, Any]:
-    """一键极速闭环：转存 115 → 自动定位新增视频 → 秒生 HMAC 签名 STRM → 触发 Emby 刷新入库（约 3~5 秒可播）。"""
+    """一键极速闭环：转存 115 → TMDB 精准归类（剧集自动合并至同剧/Season XX 目录）→ 秒生 HMAC 签名 STRM → 落地外挂弹幕(.xml+.ass) → 触发 Emby 刷新入库。"""
     from ..core import sign_strm_play_query
     from ..providers.pan115 import list_115_entries
 
@@ -1215,6 +1622,8 @@ def save_115_share_and_sync_emby(
     save_res = save_115_share_to_drive(cookie, share_code, receive_code, target_cid=t_cid)
 
     strm_paths: List[str] = []
+    danmu_saved = 0
+    chosen_subroot = ""
     emby_refreshed = False
     sync_note = ""
 
@@ -1255,16 +1664,58 @@ def save_115_share_and_sync_emby(
                         videos.append({"name": name, "pick_code": pc, "rel_dir": folder})
 
             if videos:
-                subroot = _choose_auto_emby_subroot(strm_root, top_label or videos[0]["name"], [v["name"] for v in videos])
+                raw_probe_label = top_label or videos[0]["name"]
+                clean_name, guessed_year = _extract_clean_media_name_and_year(raw_probe_label)
+                prelim_series = bool(
+                    len(videos) >= 3
+                    or re.search(
+                        r"(?:S\d{1,2}\s*E\d{1,3}|Season\s*\d+|第\s*\d+\s*[季集话]|EP\d{2}|全\d+集)",
+                        f"{raw_probe_label} {' '.join(v['name'] for v in videos[:5])}",
+                        re.I,
+                    )
+                )
+                tmdb_meta = _lookup_tmdb_routing_meta(
+                    clean_name,
+                    guessed_year,
+                    prelim_series,
+                    tmdb_api_key=tmdb_api_key,
+                    proxy_url=proxy_url,
+                )
+                subroot, is_series = _choose_auto_emby_subroot(
+                    strm_root,
+                    raw_probe_label,
+                    [v["name"] for v in videos],
+                    tmdb_meta=tmdb_meta,
+                )
+                chosen_subroot = subroot
+                canonical_title = str(tmdb_meta.get("canonical_title") or clean_name).strip()
+                canonical_year = str(tmdb_meta.get("canonical_year") or guessed_year).strip()
+                show_folder = _safe_fs_segment(
+                    f"{canonical_title} ({canonical_year})" if canonical_year else canonical_title
+                )
+
                 base_u = str(strm_proxy_base_url or "").strip().rstrip("/")
                 written_rels: List[str] = []
+                danmu_targets: List[Tuple[str, str, int]] = []
                 for v in videos:
                     pc = v["pick_code"]
                     sig = sign_strm_play_query(strm_play_secret, "", pc)
                     qs = urllib.parse.urlencode({"pickcode": pc, "sig": sig})
                     play_url = f"{base_u}/strm/proxy?{qs}" if base_u else f"/strm/proxy?{qs}"
                     stem = _safe_fs_segment(os.path.splitext(v["name"])[0])
-                    rel_dir = v["rel_dir"].strip("/")
+                    if is_series:
+                        m_se = _SINGLE_SE_RE.search(f" {v['name']} {raw_probe_label} ")
+                        season_n = int(m_se.group(1)) if m_se else 1
+                        ep_n = int(m_se.group(2)) if m_se else 1
+                        if not m_se:
+                            m_e2 = _SINGLE_EP_RE.search(v["name"])
+                            if m_e2:
+                                ep_n = int(m_e2.group(1))
+                        rel_dir = f"{show_folder}/Season {season_n:02d}"
+                    else:
+                        ep_n = 1
+                        rel_dir = show_folder if canonical_title else v["rel_dir"].strip("/")
+
                     rel_strm = f"{subroot}/{rel_dir}/{stem}.strm" if rel_dir else f"{subroot}/{stem}.strm"
                     abs_strm = os.path.join(strm_root, rel_strm)
                     os.makedirs(os.path.dirname(abs_strm), exist_ok=True)
@@ -1273,7 +1724,36 @@ def save_115_share_and_sync_emby(
                         sf.write(play_url + "\n")
                     os.replace(tmp_p, abs_strm)
                     written_rels.append(rel_strm)
+                    if len(danmu_targets) < 12:
+                        danmu_targets.append((abs_strm, canonical_title, ep_n))
                 strm_paths = written_rels
+
+                # 为原生播放器（Infuse / VidHub / SenPlayer / Hills / Emby 官方）自动落地同名 .xml + .danmu.zh.ass 弹幕
+                if auto_danmu and danmu_api_base and danmu_targets:
+                    try:
+                        from .danmu_gateway import fetch_dandanplay_danmaku, write_danmu_ass_file
+
+                        for abs_strm_p, dm_title, dm_ep in danmu_targets:
+                            stem_abs = os.path.splitext(abs_strm_p)[0]
+                            xml_abs = stem_abs + ".xml"
+                            ass_abs = stem_abs + ".danmu.zh.ass"
+                            if os.path.isfile(ass_abs):
+                                continue
+                            try:
+                                d_res = fetch_dandanplay_danmaku(
+                                    dm_title,
+                                    dm_ep,
+                                    save_xml_path=xml_abs,
+                                    danmu_api_base=danmu_api_base,
+                                    timeout=6,
+                                )
+                                if d_res.get("ok") and d_res.get("comments"):
+                                    write_danmu_ass_file(d_res["comments"], ass_abs)
+                                    danmu_saved += 1
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
 
                 if db_path and written_rels:
                     try:
@@ -1302,6 +1782,8 @@ def save_115_share_and_sync_emby(
 
     save_res["strm_created"] = len(strm_paths)
     save_res["strm_paths"] = strm_paths[:20]
+    save_res["emby_subroot"] = chosen_subroot
+    save_res["danmu_saved"] = danmu_saved
     save_res["emby_refreshed"] = emby_refreshed
     if sync_note:
         save_res["sync_note"] = sync_note

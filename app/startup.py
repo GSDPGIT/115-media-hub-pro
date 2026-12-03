@@ -534,6 +534,8 @@ async def startup() -> None:
                         str(cfg.get("strm_play_secret") or ""),
                         e_url,
                         e_key,
+                        str(cfg.get("tmdb_api_key") or ""),
+                        str(pro.get("danmu_api_base") or ""),
                     )
             except asyncio.CancelledError:
                 raise

@@ -819,8 +819,12 @@ async def public_emby_security_gateway(full_path: str, request: Request) -> Resp
             )
 
     dedicated_host = str(pro.get("emby_gateway_dedicated_host") or "").strip().lower()
-    req_host = str(request.headers.get("host") or "").split(":")[0].strip().lower()
-    is_dedicated_player_origin = bool(dedicated_host and req_host == dedicated_host.split(":")[0])
+    req_host_full = str(request.headers.get("host") or "").strip().lower()
+    req_host_name = req_host_full.split(":")[0].strip()
+    if dedicated_host and ":" in dedicated_host:
+        is_dedicated_player_origin = req_host_full == dedicated_host
+    else:
+        is_dedicated_player_origin = bool(dedicated_host and req_host_name == dedicated_host)
 
     rel_low = rel_path.lower()
     if not is_dedicated_player_origin and (

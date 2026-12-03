@@ -1120,6 +1120,121 @@ movie:
             self.assertEqual(row[1], 200)
             self.assertEqual(row[2], 1)
 
+    def test_v019_single_source_ranking_range_search_tmdb_routing_tg_paging_and_danmu_ass(self) -> None:
+        from app.services.pan115_intel_hub import (
+            _choose_auto_emby_subroot,
+            _extract_clean_media_name_and_year,
+            parse_intel_search_query,
+            rank_and_dedup_intel_items,
+            save_115_share_and_sync_emby,
+        )
+        from app.services.danmu_gateway import convert_canvas_comments_to_ass
+        from app.services.tg_poster_bot import _render_tg_search_page
+
+        # 1. Episode / range query parser
+        q1 = parse_intel_search_query("黑手党时代 E01-E12")
+        self.assertEqual((q1["base_keyword"], q1["ep_start"], q1["ep_end"]), ("黑手党时代", 1, 12))
+        q2 = parse_intel_search_query("庆余年 第6-12集")
+        self.assertEqual((q2["base_keyword"], q2["ep_start"], q2["ep_end"]), ("庆余年", 6, 12))
+        q3 = parse_intel_search_query("黑手党时代 S01E08")
+        self.assertEqual((q3["base_keyword"], q3["season"], q3["ep_start"], q3["ep_end"]), ("黑手党时代", 1, 8, 8))
+
+        # 2. Single-source-family OCD priority + fallback ONLY for missing episodes
+        candidates = [
+            # Primary source (@chA 1080P WEB-DL): covers E01, E02, E04 (missing E03)
+            {"share_code": "a1", "channel_id": "chA", "clean_title": "某剧 (2026) S01E01 1080P WEB-DL", "resolution": "1080P", "alive_status": "valid", "updated_at": 100},
+            {"share_code": "a2", "channel_id": "chA", "clean_title": "某剧 (2026) S01E02 1080P WEB-DL", "resolution": "1080P", "alive_status": "valid", "updated_at": 101},
+            {"share_code": "a4", "channel_id": "chA", "clean_title": "某剧 (2026) S01E04 1080P WEB-DL", "resolution": "1080P", "alive_status": "valid", "updated_at": 102},
+            # Secondary source (@chB 4K HDR): covers E02 (duplicate!) and E03 (missing from chA!)
+            {"share_code": "b2", "channel_id": "chB", "clean_title": "某剧 (2026) S01E02 4K HDR WEB-DL", "resolution": "4K", "alive_status": "valid", "updated_at": 200},
+            {"share_code": "b3", "channel_id": "chB", "clean_title": "某剧 (2026) S01E03 4K HDR WEB-DL", "resolution": "4K", "alive_status": "valid", "updated_at": 201},
+        ]
+        ranked = rank_and_dedup_intel_items(candidates, ep_start=1, ep_end=4, prefer_single_source=True)
+        # Expect E01(a1), E02(a2 from primary @chA, NOT b2!), E03(b3 fallback!), E04(a4)
+        self.assertEqual([x["share_code"] for x in ranked], ["a1", "a2", "b3", "a4"])
+        self.assertFalse(ranked[1]["_is_fallback_source"])
+        self.assertTrue(ranked[2]["_is_fallback_source"])
+
+        # 3. Clean title stripping + TMDB origin_country routing + unified Season 01 folder merging
+        cname, cyear = _extract_clean_media_name_and_year("Doctor X：白色黑手党时代 (2026) S01E05 1080P WEB-DL")
+        self.assertEqual((cname, cyear), ("Doctor X：白色黑手党时代", "2026"))
+
+        with tempfile.TemporaryDirectory() as td:
+            os.makedirs(os.path.join(td, "影视相关", "华语剧集"), exist_ok=True)
+            os.makedirs(os.path.join(td, "影视相关", "国外高分剧集"), exist_ok=True)
+            sub_jp, is_tv_jp = _choose_auto_emby_subroot(
+                td,
+                "Doctor X：白色黑手党时代 (2026) S01E05 1080P",
+                ["Doctor.X.2026.S01E05.mkv"],
+                tmdb_meta={"origin_countries": ["JP"], "original_language": "ja"},
+            )
+            self.assertEqual((sub_jp, is_tv_jp), ("影视相关/国外高分剧集", True))
+
+            sub_cn, is_tv_cn = _choose_auto_emby_subroot(
+                td,
+                "庆余年 (2024) S02E05 4K",
+                ["Joy.of.Life.S02E05.mkv"],
+                tmdb_meta={"origin_countries": ["CN"], "original_language": "zh"},
+            )
+            self.assertEqual((sub_cn, is_tv_cn), ("影视相关/华语剧集", True))
+
+            # Verify two separately saved episodes merge into the EXACT SAME Season 01 folder
+            def fake_save(cookie, sc, pw, target_cid="0"):
+                return {"ok": True, "share_code": sc, "target_cid": target_cid}
+
+            seq_ep = {"n": 0}
+
+            def fake_list(cookie, cid):
+                seq_ep["n"] += 1
+                if seq_ep["n"] == 1:
+                    return []
+                if seq_ep["n"] == 2:
+                    return [{"id": "f1", "name": "庆余年.S01E05.2160p.mkv", "is_dir": False, "pick_code": "pc_ep05"}]
+                if seq_ep["n"] == 3:
+                    return [{"id": "f1", "name": "庆余年.S01E05.2160p.mkv", "is_dir": False, "pick_code": "pc_ep05"}]
+                return [
+                    {"id": "f1", "name": "庆余年.S01E05.2160p.mkv", "is_dir": False, "pick_code": "pc_ep05"},
+                    {"id": "f2", "name": "庆余年.S01E06.2160p.mkv", "is_dir": False, "pick_code": "pc_ep06"},
+                ]
+
+            with patch("app.providers.pan115.list_115_entries", side_effect=fake_list), \
+                 patch("app.services.pan115_intel_hub.save_115_share_to_drive", side_effect=fake_save), \
+                 patch("app.services.pan115_intel_hub._lookup_tmdb_routing_meta", return_value={"canonical_title": "庆余年", "canonical_year": "2019", "origin_countries": ["CN"], "original_language": "zh"}):
+                r_e5 = save_115_share_and_sync_emby(
+                    cookie="UID=1", share_code="sw5", receive_code="1111", strm_root=td,
+                    strm_proxy_base_url="http://192.168.1.100:18080", strm_play_secret="sec",
+                    title_hint="庆余年 S01E05", auto_danmu=False,
+                )
+                r_e6 = save_115_share_and_sync_emby(
+                    cookie="UID=1", share_code="sw6", receive_code="1111", strm_root=td,
+                    strm_proxy_base_url="http://192.168.1.100:18080", strm_play_secret="sec",
+                    title_hint="庆余年 S01E06", auto_danmu=False,
+                )
+            self.assertEqual(os.path.dirname(r_e5["strm_paths"][0]), "影视相关/华语剧集/庆余年 (2019)/Season 01")
+            self.assertEqual(os.path.dirname(r_e6["strm_paths"][0]), "影视相关/华语剧集/庆余年 (2019)/Season 01")
+
+        # 4. TG pagination + batch-save inline keyboard rendering
+        dummy_items = [
+            {"share_code": f"sc{i}", "receive_code": "1234", "share_url": f"https://115cdn.com/s/sc{i}", "clean_title": f"测试剧 S01E{i:02d}", "alive_status": "valid", "resolution": "1080P", "total_gb": 2.1}
+            for i in range(1, 13)
+        ]
+        txt_p1, mk_p1 = _render_tg_search_page("abcd1234", "测试剧", "E01-E12", dummy_items, page=1, page_size=6)
+        self.assertIn("第 1/2 页 · 共 12 条", txt_p1)
+        flat_cb = [btn["callback_data"] for row in mk_p1["inline_keyboard"] for btn in row]
+        self.assertIn("pg:abcd1234:2", flat_cb)
+        self.assertIn("savepg:abcd1234:1", flat_cb)
+        self.assertIn("saveall:abcd1234", flat_cb)
+
+        # 5. Danmu ASS generator produces valid rolling ASS events with BGR color
+        ass_out = convert_canvas_comments_to_ass([
+            {"time": 12.5, "text": "前方高能！", "color": "#ff0000"},
+            {"time": 13.0, "text": "太帅了", "color": "#ffffff"},
+        ])
+        self.assertIn("[V4+ Styles]", ass_out)
+        self.assertIn("\\move(", ass_out)
+        self.assertIn("&H000000FF", ass_out)
+        self.assertIn("前方高能！", ass_out)
+
 
 if __name__ == "__main__":
     unittest.main()

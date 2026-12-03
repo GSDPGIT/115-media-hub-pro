@@ -177,6 +177,126 @@ def _fetch_bilibili_danmaku_fallback(
     }
 
 
+def _format_ass_time(seconds: float) -> str:
+    sec = max(0.0, float(seconds or 0.0))
+    h = int(sec // 3600)
+    m = int((sec % 3600) // 60)
+    s = int(sec % 60)
+    cs = int(round((sec - int(sec)) * 100))
+    if cs >= 100:
+        cs = 99
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def _hex_rgb_to_ass_bgr(color: str) -> str:
+    c = str(color or "#ffffff").strip().lstrip("#")
+    if len(c) != 6 or not re.fullmatch(r"[0-9a-fA-F]{6}", c):
+        return "&H00FFFFFF"
+    r, g, b = c[0:2], c[2:4], c[4:6]
+    return f"&H00{b.upper()}{g.upper()}{r.upper()}"
+
+
+def convert_canvas_comments_to_ass(
+    comments: Sequence[Dict[str, Any]],
+    width: int = 1920,
+    height: int = 1080,
+    max_tracks: int = 10,
+    font_size: int = 44,
+    duration: float = 9.0,
+) -> str:
+    """将全网弹幕转换为标准防重叠滚动 ASS 字幕，供 Infuse / VidHub / SenPlayer / Hills / Emby 官方 / PotPlayer / IINA 原生一键开关。"""
+    header = (
+        "[Script Info]\n"
+        "Title: 115 Media Hub Pro Danmaku\n"
+        "ScriptType: v4.00+\n"
+        f"PlayResX: {width}\n"
+        f"PlayResY: {height}\n"
+        "WrapStyle: 2\n"
+        "ScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Danmu,PingFang SC,{font_size},&H38FFFFFF,&H000000FF,&H48000000,&H00000000,1,0,0,0,100,100,0,0,1,2,1,7,0,0,0,1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    ordered = sorted(comments, key=lambda x: float(x.get("time") or 0.0))[:2500]
+    track_free_at = [0.0] * max(1, int(max_tracks))
+    lines = [header]
+    row_h = max(46, int(font_size * 1.25))
+
+    for item in ordered:
+        t0 = max(0.0, float(item.get("time") or 0.0))
+        txt = re.sub(r"[\r\n{}]+", " ", str(item.get("text") or "")).strip()
+        if not txt:
+            continue
+        est_w = max(120, min(1100, int(len(txt) * font_size * 0.92)))
+        # 挑最早空闲的防重叠轨道
+        chosen_track = 0
+        best_free = track_free_at[0]
+        for idx_tr, free_t in enumerate(track_free_at):
+            if free_t <= t0:
+                chosen_track = idx_tr
+                break
+            if free_t < best_free:
+                best_free = free_t
+                chosen_track = idx_tr
+        # 按文本宽度预留轨道占用时间（约 35% 屏幕通行时间后即可安全跟进下一条）
+        track_free_at[chosen_track] = t0 + max(1.8, (est_w / float(width + est_w)) * duration + 0.6)
+        y_pos = 34 + chosen_track * row_h
+        x_start = width + 20
+        x_end = -est_w - 40
+        bgr = _hex_rgb_to_ass_bgr(str(item.get("color") or "#ffffff"))
+        color_tag = f"\\c{bgr}" if bgr != "&H00FFFFFF" else ""
+        lines.append(
+            f"Dialogue: 0,{_format_ass_time(t0)},{_format_ass_time(t0 + duration)},Danmu,,0,0,0,,"
+            f"{{\\move({x_start},{y_pos},{x_end},{y_pos}){color_tag}}}{txt}\n"
+        )
+    return "".join(lines)
+
+
+def write_danmu_ass_file(comments: Sequence[Dict[str, Any]], ass_path: str) -> str:
+    if not (comments and ass_path):
+        return ""
+    os.makedirs(os.path.dirname(ass_path), exist_ok=True)
+    tmp_p = ass_path + ".tmp"
+    with open(tmp_p, "w", encoding="utf-8-sig") as f:
+        f.write(convert_canvas_comments_to_ass(comments))
+    os.replace(tmp_p, ass_path)
+    return ass_path
+
+
+def resolve_emby_item_for_danmu(emby_url: str, emby_api_key: str, item_id: str, timeout: int = 8) -> Dict[str, Any]:
+    """根据 Emby ItemId 查询真实剧名、季号与集号，实现 Emby Web 开播零点击自动拉弹幕。"""
+    base = str(emby_url or "").strip().rstrip("/")
+    key = str(emby_api_key or "").strip()
+    iid = re.sub(r"[^A-Za-z0-9_-]", "", str(item_id or "").strip())
+    if not (base and key and iid):
+        return {}
+    url = f"{base}/emby/Items?Ids={urllib.parse.quote(iid)}&Fields=SeriesName,ProductionYear,Path"
+    req = urllib.request.Request(url, headers={"X-Emby-Token": key, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.loads(r.read().decode("utf-8", "ignore"))
+    items = data.get("Items") or []
+    if not items:
+        return {}
+    it = items[0]
+    itype = str(it.get("Type") or "")
+    series_name = str(it.get("SeriesName") or "").strip()
+    name = str(it.get("Name") or "").strip()
+    title = series_name if (itype == "Episode" and series_name) else name
+    ep_num = int(it.get("IndexNumber") or 1) if itype == "Episode" else 1
+    season_num = int(it.get("ParentIndexNumber") or 1) if itype == "Episode" else 0
+    # 剥离标题末尾年份括号以便全网弹幕平台更精准匹配
+    clean_title = re.sub(r"\s*[\(（](?:19|20)\d{2}[\)）]\s*$", "", title).strip() or title
+    return {
+        "item_id": iid,
+        "type": itype,
+        "title": clean_title,
+        "episode": max(1, ep_num),
+        "season": season_num,
+    }
+
+
 def fetch_dandanplay_danmaku(
     anime_title: str,
     episode: Optional[int] = None,
@@ -186,13 +306,13 @@ def fetch_dandanplay_danmaku(
     dandan_app_secret: str = "",
     timeout: int = 12,
 ) -> Dict[str, Any]:
-    """按剧名与集号检索并拉取全网聚合弹幕（支持自定义 Danmu API / 弹弹Play 签名接口 + B站零配置原生免密钥直拉双引擎）。"""
+    """按剧名与集号检索并拉取全网聚合弹幕（支持自建 danmu_api 全网五站聚合 / 弹弹Play 签名接口 + B站零配置原生免密钥直拉双引擎）。"""
     kw = str(anime_title or "").strip()
     if not kw:
         raise ValueError("剧名/片名不能为空")
     ep_num = max(1, int(episode or 1))
 
-    # 引擎 A：若配置了自建多源弹幕网关 (如 logvar/danmu_api) 或弹弹Play 开放平台 AppId/Secret，优先调用全网五站聚合
+    # 引擎 A：若配置了自建多源弹幕网关 (如 logvar/danmu-api) 或弹弹Play 开放平台 AppId/Secret，优先调用全网聚合
     api_root = str(danmu_api_base or "https://api.dandanplay.net").rstrip("/")
     if danmu_api_base or (dandan_app_id and dandan_app_secret):
         try:
@@ -211,40 +331,61 @@ def fetch_dandanplay_danmaku(
                 sdata = json.loads(resp.read().decode("utf-8", "ignore"))
 
             animes = sdata.get("animes") or []
-            if animes and (animes[0].get("episodes") or []):
+            if animes:
+                # 优先选择包含目标集号的剧集条目
                 matched_anime = animes[0]
-                ep_obj = matched_anime["episodes"][0]
-                ep_id = ep_obj.get("episodeId")
-                c_path = f"/api/v2/comment/{ep_id}"
-                c_headers = dict(headers)
-                if dandan_app_id and dandan_app_secret:
-                    ts2 = str(int(time.time()))
-                    raw_sig2 = f"{dandan_app_id}{ts2}{c_path}{dandan_app_secret}".encode("utf-8")
-                    c_headers["X-Timestamp"] = ts2
-                    c_headers["X-Signature"] = base64.b64encode(hashlib.sha256(raw_sig2).digest()).decode("ascii")
-                comment_url = f"{api_root}{c_path}?withRelated=true&chConvert=1"
-                with urllib.request.urlopen(urllib.request.Request(comment_url, headers=c_headers), timeout=timeout) as cresp:
-                    cdata = json.loads(cresp.read().decode("utf-8", "ignore"))
-                raw_comments = cdata.get("comments") or []
-                canvas_list = parse_dandan_comments_for_canvas(raw_comments)
-                if canvas_list:
-                    xml_written = ""
-                    if save_xml_path:
-                        os.makedirs(os.path.dirname(save_xml_path), exist_ok=True)
-                        with open(save_xml_path, "w", encoding="utf-8") as xf:
-                            xf.write(convert_dandan_comments_to_bilibili_xml(raw_comments))
-                        xml_written = save_xml_path
-                    return {
-                        "ok": True,
-                        "matched": True,
-                        "source": "dandanplay_multi",
-                        "anime_title": matched_anime.get("animeTitle", kw),
-                        "episode_title": ep_obj.get("episodeTitle", ""),
-                        "episode_id": ep_id,
-                        "count": len(canvas_list),
-                        "xml_saved": xml_written,
-                        "comments": canvas_list[:3000],
-                    }
+                ep_obj = None
+                for cand in animes[:5]:
+                    eps = cand.get("episodes") or []
+                    if not eps:
+                        continue
+                    for e in eps:
+                        ep_t = str(e.get("episodeTitle") or "")
+                        if re.search(rf"(?:^|[^\d])0*{ep_num}(?:[^\d]|$)", ep_t):
+                            matched_anime = cand
+                            ep_obj = e
+                            break
+                    if ep_obj:
+                        break
+                    if len(eps) >= ep_num:
+                        matched_anime = cand
+                        ep_obj = eps[ep_num - 1]
+                        break
+                if ep_obj is None and (animes[0].get("episodes") or []):
+                    ep_obj = animes[0]["episodes"][0]
+
+                if ep_obj:
+                    ep_id = ep_obj.get("episodeId")
+                    c_path = f"/api/v2/comment/{ep_id}"
+                    c_headers = dict(headers)
+                    if dandan_app_id and dandan_app_secret:
+                        ts2 = str(int(time.time()))
+                        raw_sig2 = f"{dandan_app_id}{ts2}{c_path}{dandan_app_secret}".encode("utf-8")
+                        c_headers["X-Timestamp"] = ts2
+                        c_headers["X-Signature"] = base64.b64encode(hashlib.sha256(raw_sig2).digest()).decode("ascii")
+                    comment_url = f"{api_root}{c_path}?withRelated=true&chConvert=1&format=json"
+                    with urllib.request.urlopen(urllib.request.Request(comment_url, headers=c_headers), timeout=timeout) as cresp:
+                        cdata = json.loads(cresp.read().decode("utf-8", "ignore"))
+                    raw_comments = cdata.get("comments") or []
+                    canvas_list = parse_dandan_comments_for_canvas(raw_comments)
+                    if canvas_list:
+                        xml_written = ""
+                        if save_xml_path:
+                            os.makedirs(os.path.dirname(save_xml_path), exist_ok=True)
+                            with open(save_xml_path, "w", encoding="utf-8") as xf:
+                                xf.write(convert_dandan_comments_to_bilibili_xml(raw_comments))
+                            xml_written = save_xml_path
+                        return {
+                            "ok": True,
+                            "matched": True,
+                            "source": "dandanplay_multi",
+                            "anime_title": matched_anime.get("animeTitle", kw),
+                            "episode_title": ep_obj.get("episodeTitle", ""),
+                            "episode_id": ep_id,
+                            "count": len(canvas_list),
+                            "xml_saved": xml_written,
+                            "comments": canvas_list[:3000],
+                        }
         except Exception:
             pass
 
@@ -253,38 +394,126 @@ def fetch_dandanplay_danmaku(
 
 
 EMBY_WEB_INJECT_SNIPPET = """
-<!-- 115-Media-Hub-Pro: Danmaku & External Player Launcher -->
+<!-- 115-Media-Hub-Pro: Auto Danmaku & External Player Launcher -->
 <script>
 (function(){
   if (window.__MH_PRO_INJECTED__) return;
   window.__MH_PRO_INJECTED__ = true;
-  let dmEnabled = true, dmComments = [], dmCursor = 0;
+  let dmEnabled = (localStorage.getItem('mh_dm_enabled') !== '0');
+  let dmOpacity = parseFloat(localStorage.getItem('mh_dm_opacity') || '0.88');
+  let dmComments = [], dmCursor = 0, lastAutoKey = '', lastAutoAt = 0;
+  const trackBusyUntil = new Array(10).fill(0);
+
+  function getEmbyToken(v) {
+    try {
+      if (v && v.currentSrc) {
+        const u = new URL(v.currentSrc, window.location.href);
+        const qk = u.searchParams.get('api_key') || u.searchParams.get('X-Emby-Token');
+        if (qk) return qk;
+      }
+    } catch (e) {}
+    try {
+      if (window.ApiClient && typeof window.ApiClient.accessToken === 'function') {
+        const tk = window.ApiClient.accessToken();
+        if (tk) return tk;
+      }
+    } catch (e) {}
+    try {
+      const creds = JSON.parse(localStorage.getItem('servercredentials3') || '{}');
+      const srvs = creds.Servers || [];
+      for (const s of srvs) { if (s && s.AccessToken) return s.AccessToken; }
+    } catch (e) {}
+    return '';
+  }
+
+  function extractPlayingItemId(v) {
+    const src = (v && (v.currentSrc || v.src)) || '';
+    const m1 = src.match(/\\/(?:Videos|Items)\\/([A-Za-z0-9_-]+)\\//i);
+    if (m1) return m1[1];
+    const m2 = src.match(/[?&]MediaSourceId=(?:mediasource_)?([A-Za-z0-9_-]+)/i);
+    if (m2) return m2[1];
+    const h = window.location.hash || '';
+    const m3 = h.match(/[?&]id=([A-Za-z0-9_-]+)/i);
+    return m3 ? m3[1] : '';
+  }
+
+  function clearActiveDanmu() {
+    document.querySelectorAll('.mh-dm-item').forEach(el => el.remove());
+  }
+
+  function updateToggleUI() {
+    const btn = document.getElementById('mh-dm-toggle');
+    if (!btn) return;
+    const cnt = dmComments.length ? (' (' + dmComments.length + ')') : '';
+    btn.textContent = dmEnabled ? ('💬 弹幕: 开' + cnt) : '💬 弹幕: 关';
+    btn.style.background = dmEnabled ? '#0284c7' : '#475569';
+  }
+
+  async function autoFetchDanmu(v) {
+    const itemId = extractPlayingItemId(v);
+    const tk = getEmbyToken(v);
+    const docTitle = (document.title || '').replace(/\\s*-\\s*Emby.*$/i, '').trim();
+    const key = itemId || docTitle;
+    const now = Date.now();
+    if (!key || (key === lastAutoKey && now - lastAutoAt < 15000)) return;
+    lastAutoKey = key;
+    lastAutoAt = now;
+    try {
+      let url = '';
+      if (itemId) {
+        url = '/api/pro/danmu/auto-by-emby-item?item_id=' + encodeURIComponent(itemId) + (tk ? ('&api_key=' + encodeURIComponent(tk)) : '');
+      } else if (docTitle) {
+        url = '/api/pro/danmu/public-fetch?title=' + encodeURIComponent(docTitle) + '&episode=1' + (tk ? ('&api_key=' + encodeURIComponent(tk)) : '');
+      }
+      if (!url) return;
+      const r = await fetch(url).then(x => x.json());
+      if (r && r.ok && Array.isArray(r.comments) && r.comments.length) {
+        dmComments = r.comments;
+        dmCursor = 0;
+        trackBusyUntil.fill(0);
+        updateToggleUI();
+      }
+    } catch (e) {}
+  }
 
   function createToolbar() {
     if (document.getElementById('mh-pro-extbar')) return;
     const bar = document.createElement('div');
     bar.id = 'mh-pro-extbar';
-    bar.style.cssText = 'position:fixed;right:18px;bottom:76px;z-index:99999;display:flex;gap:8px;background:rgba(15,23,42,.86);backdrop-filter:blur(8px);padding:7px 12px;border-radius:999px;border:1px solid rgba(56,189,248,.35);font:12px system-ui;color:#f8fafc;box-shadow:0 8px 24px rgba(0,0,0,.45)';
+    bar.style.cssText = 'position:fixed;right:18px;bottom:76px;z-index:99999;display:flex;gap:6px;align-items:center;background:rgba(15,23,42,.82);backdrop-filter:blur(8px);padding:6px 10px;border-radius:999px;border:1px solid rgba(56,189,248,.35);font:12px system-ui;color:#f8fafc;box-shadow:0 8px 24px rgba(0,0,0,.45);opacity:.42;transition:opacity .25s';
+    bar.onmouseenter = () => { bar.style.opacity = '1'; };
+    bar.onmouseleave = () => { bar.style.opacity = '.42'; };
     bar.innerHTML = `
       <button id="mh-dm-toggle" style="background:#0284c7;border:0;color:#fff;padding:4px 10px;border-radius:99px;cursor:pointer;font-weight:700">💬 弹幕: 开</button>
-      <button id="mh-dm-load" style="background:#334155;border:0;color:#fff;padding:4px 10px;border-radius:99px;cursor:pointer">匹配弹幕</button>
-      <button data-scheme="potplayer://" class="mh-ext-play" style="background:#1e293b;border:1px solid #475569;color:#e2e8f0;padding:4px 9px;border-radius:99px;cursor:pointer">PotPlayer</button>
-      <button data-scheme="iina://weblink?url=" class="mh-ext-play" style="background:#1e293b;border:1px solid #475569;color:#e2e8f0;padding:4px 9px;border-radius:99px;cursor:pointer">IINA</button>
-      <button data-scheme="infuse://x-callback-url/play?url=" class="mh-ext-play" style="background:#1e293b;border:1px solid #475569;color:#e2e8f0;padding:4px 9px;border-radius:99px;cursor:pointer">Infuse</button>
+      <button id="mh-dm-alpha" title="切换弹幕透明度" style="background:#334155;border:0;color:#e2e8f0;padding:4px 8px;border-radius:99px;cursor:pointer">透明度</button>
+      <button id="mh-dm-load" style="background:#334155;border:0;color:#fff;padding:4px 9px;border-radius:99px;cursor:pointer">换源</button>
+      <button data-scheme="potplayer://" class="mh-ext-play" style="background:#1e293b;border:1px solid #475569;color:#e2e8f0;padding:4px 8px;border-radius:99px;cursor:pointer">PotPlayer</button>
+      <button data-scheme="iina://weblink?url=" class="mh-ext-play" style="background:#1e293b;border:1px solid #475569;color:#e2e8f0;padding:4px 8px;border-radius:99px;cursor:pointer">IINA</button>
+      <button data-scheme="infuse://x-callback-url/play?url=" class="mh-ext-play" style="background:#1e293b;border:1px solid #475569;color:#e2e8f0;padding:4px 8px;border-radius:99px;cursor:pointer">Infuse</button>
     `;
     document.body.appendChild(bar);
+    updateToggleUI();
     document.getElementById('mh-dm-toggle').onclick = function() {
       dmEnabled = !dmEnabled;
-      this.textContent = dmEnabled ? '💬 弹幕: 开' : '💬 弹幕: 关';
+      localStorage.setItem('mh_dm_enabled', dmEnabled ? '1' : '0');
+      if (!dmEnabled) clearActiveDanmu();
+      updateToggleUI();
+    };
+    document.getElementById('mh-dm-alpha').onclick = function() {
+      dmOpacity = dmOpacity > 0.75 ? 0.55 : (dmOpacity > 0.45 ? 0.35 : 0.88);
+      localStorage.setItem('mh_dm_opacity', String(dmOpacity));
+      this.textContent = Math.round(dmOpacity * 100) + '%';
     };
     document.getElementById('mh-dm-load').onclick = async function() {
+      const v = document.querySelector('video');
+      const tk = getEmbyToken(v);
       const kw = prompt('输入剧名与集号匹配全网弹幕（格式：剧名 集号，如 庆余年 1）：', document.title.replace(/ - Emby.*$/i, ''));
       if (!kw) return;
       const parts = kw.trim().split(/\\s+/);
       const ep = /^\\d+$/.test(parts[parts.length - 1]) ? parts.pop() : '1';
       const title = parts.join(' ') || kw;
-      const r = await fetch('/api/pro/danmu/public-fetch?title=' + encodeURIComponent(title) + '&episode=' + encodeURIComponent(ep)).then(x => x.json());
-      if (r.ok && r.comments) { dmComments = r.comments; dmCursor = 0; alert('已加载 ' + r.count + ' 条全网弹幕！'); }
+      const r = await fetch('/api/pro/danmu/public-fetch?title=' + encodeURIComponent(title) + '&episode=' + encodeURIComponent(ep) + (tk ? ('&api_key=' + encodeURIComponent(tk)) : '')).then(x => x.json());
+      if (r.ok && r.comments) { dmComments = r.comments; dmCursor = 0; trackBusyUntil.fill(0); updateToggleUI(); }
     };
     bar.querySelectorAll('.mh-ext-play').forEach(btn => {
       btn.onclick = function() {
@@ -298,20 +527,35 @@ EMBY_WEB_INJECT_SNIPPET = """
 
   setInterval(() => {
     const v = document.querySelector('video');
-    if (v) createToolbar();
+    if (v) {
+      createToolbar();
+      if (v.currentSrc || v.src) autoFetchDanmu(v);
+    } else {
+      lastAutoKey = '';
+      dmComments = [];
+      clearActiveDanmu();
+    }
     const bar = document.getElementById('mh-pro-extbar');
     if (bar) bar.style.display = v ? 'flex' : 'none';
     if (!v || !dmEnabled || !dmComments.length || v.paused) return;
     const now = v.currentTime;
+    const wall = Date.now();
     if (dmCursor > 0 && dmComments[dmCursor - 1] && now < dmComments[dmCursor - 1].time - 2.0) dmCursor = 0;
     while (dmCursor < dmComments.length && dmComments[dmCursor].time < now - 1.5) dmCursor++;
     while (dmCursor < dmComments.length && dmComments[dmCursor].time <= now + 0.25) {
       const c = dmComments[dmCursor++];
+      let tr = 0;
+      for (let i = 0; i < trackBusyUntil.length; i++) {
+        if (trackBusyUntil[i] <= wall) { tr = i; break; }
+        if (trackBusyUntil[i] < trackBusyUntil[tr]) tr = i;
+      }
+      trackBusyUntil[tr] = wall + 2600;
       const el = document.createElement('div');
+      el.className = 'mh-dm-item';
       el.textContent = c.text;
-      el.style.cssText = 'position:fixed;left:100vw;top:' + (8 + Math.random()*55) + 'vh;z-index:99998;pointer-events:none;white-space:nowrap;font:bold 22px system-ui;color:' + (c.color||'#fff') + ';text-shadow:1px 1px 3px #000;transition:transform 9s linear';
+      el.style.cssText = 'position:fixed;left:100vw;top:' + (7 + tr * 5.2) + 'vh;z-index:99998;pointer-events:none;white-space:nowrap;font:700 22px system-ui;opacity:' + dmOpacity + ';color:' + (c.color||'#fff') + ';text-shadow:1px 1px 3px #000;transition:transform 9s linear';
       document.body.appendChild(el);
-      requestAnimationFrame(() => { el.style.transform = 'translateX(-140vw)'; });
+      requestAnimationFrame(() => { el.style.transform = 'translateX(-145vw)'; });
       setTimeout(() => el.remove(), 9200);
     }
   }, 250);

@@ -353,6 +353,14 @@
                         <input id="pro-asr-model" type="text" placeholder="whisper-large-v3-turbo" class="rounded-lg bg-slate-800 border border-slate-700 px-2 py-2 text-slate-100">
                     </div>
                 </div>
+                <div>
+                    <label class="block text-slate-300 mb-1">全网聚合弹幕网关 (danmu_api) 地址</label>
+                    <input id="pro-danmu-api-base" type="text" placeholder="http://192.168.1.100:9321/87654321" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                </div>
+                <div>
+                    <label class="block text-slate-300 mb-1">Emby 网页弹幕独立入口主机:端口</label>
+                    <input id="pro-emby-dedicated-host" type="text" placeholder="如 192.168.1.100:18088" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                </div>
             </div>
             <div class="flex flex-wrap items-center gap-5 pt-1 text-slate-300">
                 <label class="inline-flex items-center gap-2"><input id="pro-enable-copy-play" type="checkbox" class="rounded"><span>启用副号「复制秒播」防风控</span></label>
@@ -563,6 +571,8 @@
                         document.getElementById('pro-asr-base').value = p.asr_api_base || '';
                         document.getElementById('pro-asr-key').value = p.asr_api_key || '';
                         document.getElementById('pro-asr-model').value = p.asr_model || '';
+                        document.getElementById('pro-danmu-api-base').value = p.danmu_api_base || '';
+                        document.getElementById('pro-emby-dedicated-host').value = p.emby_gateway_dedicated_host || '';
                         document.getElementById('pro-enable-copy-play').checked = !!p.enable_copy_play;
                         document.getElementById('pro-sync-guard-enabled').checked = p.sync_guard_enabled !== false;
                         document.getElementById('pro-enable-web-danmu').checked = p.enable_web_danmu !== false;
@@ -1131,6 +1141,8 @@
                     asr_api_base: document.getElementById('pro-asr-base').value.trim(),
                     asr_api_key: document.getElementById('pro-asr-key').value.trim(),
                     asr_model: document.getElementById('pro-asr-model').value.trim(),
+                    danmu_api_base: document.getElementById('pro-danmu-api-base').value.trim(),
+                    emby_gateway_dedicated_host: document.getElementById('pro-emby-dedicated-host').value.trim(),
                     enable_copy_play: document.getElementById('pro-enable-copy-play').checked,
                     sync_guard_enabled: document.getElementById('pro-sync-guard-enabled').checked,
                     enable_web_danmu: document.getElementById('pro-enable-web-danmu').checked,
