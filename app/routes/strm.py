@@ -940,6 +940,35 @@ async def proxy_strm_play(request: Request) -> Response:
         [part for part in [str(cookie or "").strip(), str(download_cookie or "").strip()] if part]
     )
 
+    # 蓝光/DVD 原盘 .iso 零下载虚拟 .m2ts 字节映射代理：让 Emby ffprobe/ffmpeg/网页端及全客户端无缝播放 115 云盘原盘 .iso
+    if str(request.query_params.get("raw_iso", "") or "").strip() != "1":
+        from ..services.iso_m2ts_proxy import (
+            is_iso_download_url,
+            resolve_iso_m2ts_layout,
+            stream_iso_virtual_m2ts_response,
+        )
+
+        if is_iso_download_url(download_url):
+            try:
+                iso_layout = await asyncio.to_thread(
+                    resolve_iso_m2ts_layout,
+                    DB_PATH,
+                    pick_code,
+                    download_url,
+                    client_user_agent,
+                    relay_cookie,
+                )
+            except Exception:
+                iso_layout = None
+            if iso_layout:
+                return await stream_iso_virtual_m2ts_response(
+                    request=request,
+                    download_url=download_url,
+                    user_agent=client_user_agent,
+                    cookie_header=relay_cookie,
+                    layout=iso_layout,
+                )
+
     default_mode = str(cfg.get("strm_proxy_mode", os.environ.get("STRM_PROXY_MODE", "redirect_direct")) or "").strip().lower()
     # 默认禁止调用方通过 ?mode=proxy 强制占用服务端出口带宽，仅当管理员显式允许覆盖时采信
     if bool(cfg.get("allow_client_strm_mode_override", False)):

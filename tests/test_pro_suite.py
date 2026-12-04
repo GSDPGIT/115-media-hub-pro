@@ -1255,6 +1255,125 @@ movie:
         for token in ("mh-dm-size-range", "mh-dm-size-num", "mh-dm-op-range", "mh-dm-op-num", "mh-dm-no-overlap", "allocateTrack"):
             self.assertIn(token, EMBY_WEB_INJECT_SNIPPET)
 
+    def test_v020_bluray_iso_udf250_live_m2ts_proxy(self) -> None:
+        import struct
+        from app.services.iso_m2ts_proxy import (
+            is_iso_download_url,
+            map_virtual_range_to_physical_spans,
+            parse_bluray_iso_main_m2ts,
+            parse_http_range_header,
+        )
+
+        self.assertTrue(is_iso_download_url("https://cdn.115cdn.net/abc/Movie%20(2024).iso?k=1"))
+        self.assertFalse(is_iso_download_url("https://cdn.115cdn.net/abc/Movie.mkv?k=1"))
+
+        # Build a genuine synthetic UDF 2.50 Blu-ray ISO image in memory (2048-byte sectors)
+        SEC = 2048
+        img = bytearray(320 * SEC)
+
+        def put_sec(sec_idx, buf):
+            img[sec_idx * SEC : sec_idx * SEC + len(buf)] = buf
+
+        def make_fid(name: str, icb_lbn: int, icb_part: int, is_dir: bool) -> bytes:
+            fi = bytes([8]) + name.encode("latin1")
+            rec = bytearray(38 + len(fi))
+            struct.pack_into("<H", rec, 0, 257)  # FID tag
+            rec[18] = 0x02 if is_dir else 0x00
+            rec[19] = len(fi)
+            struct.pack_into("<IIH", rec, 20, SEC, icb_lbn, icb_part)
+            struct.pack_into("<H", rec, 36, 0)  # l_iu
+            rec[38 : 38 + len(fi)] = fi
+            pad = ((len(rec) + 3) & ~3) - len(rec)
+            return bytes(rec) + (b"\x00" * pad)
+
+        def make_efe_inline(data: bytes) -> bytes:
+            fe = bytearray(SEC)
+            struct.pack_into("<H", fe, 0, 266)  # EFE
+            struct.pack_into("<H", fe, 34, 3)   # ad_type=3 inline
+            struct.pack_into("<Q", fe, 56, len(data))
+            struct.pack_into("<II", fe, 208, 0, len(data))
+            fe[216 : 216 + len(data)] = data
+            return bytes(fe)
+
+        def make_efe_short_ad(info_len: int, short_ads: list) -> bytes:
+            fe = bytearray(SEC)
+            struct.pack_into("<H", fe, 0, 266)  # EFE
+            struct.pack_into("<H", fe, 34, 0)   # ad_type=0 short_ad
+            struct.pack_into("<Q", fe, 56, info_len)
+            ad_bytes = b"".join(struct.pack("<II", l, p) for l, p in short_ads)
+            struct.pack_into("<II", fe, 208, 0, len(ad_bytes))
+            fe[216 : 216 + len(ad_bytes)] = ad_bytes
+            return bytes(fe)
+
+        # AVDP at sector 256 -> MVDS at sector 32 (len 4 sectors)
+        avdp = bytearray(SEC)
+        struct.pack_into("<H", avdp, 0, 2)
+        struct.pack_into("<II", avdp, 16, 4 * SEC, 32)
+        put_sec(256, avdp)
+
+        # Partition Descriptor at sector 32 -> part_start = 260
+        pd = bytearray(SEC)
+        struct.pack_into("<H", pd, 0, 5)
+        struct.pack_into("<II", pd, 188, 260, 60)
+        put_sec(32, pd)
+
+        # LVD at sector 33 -> FSD at logical (0, part 1), Metadata Partition Map pointing to meta_file_lbn=0
+        lvd = bytearray(SEC)
+        struct.pack_into("<H", lvd, 0, 6)
+        struct.pack_into("<IIIH", lvd, 248, SEC, 0, 1, 0)  # fsd_len, fsd_lbn=0, fsd_part=1
+        pm = bytearray(64)
+        pm[0] = 2
+        pm[1] = 64
+        pm[4 : 4 + len(b"*UDF Metadata Partition")] = b"*UDF Metadata Partition"
+        struct.pack_into("<I", pm, 40, 0)  # meta_file_lbn = 0 in partition 0
+        struct.pack_into("<II", lvd, 264, len(pm), 1)
+        lvd[440 : 440 + len(pm)] = pm
+        put_sec(33, lvd)
+
+        # Metadata File Entry at physical sector 260 + 0 -> Metadata data starts at lbn=2 (phys 262), len=10 sectors
+        put_sec(260, make_efe_short_ad(10 * SEC, [(10 * SEC, 2)]))
+
+        # Inside Metadata Partition (phys base = 262):
+        # lbn 0 (phys 262): FSD -> Root ICB at (lbn=1, part=1)
+        fsd = bytearray(SEC)
+        struct.pack_into("<H", fsd, 0, 256)
+        struct.pack_into("<IIH", fsd, 400, SEC, 1, 1)
+        put_sec(262, fsd)
+
+        # lbn 1 (phys 263): Root dir -> BDMV at (lbn=2, part=1)
+        put_sec(263, make_efe_inline(make_fid("BDMV", 2, 1, True)))
+        # lbn 2 (phys 264): BDMV dir -> STREAM at (lbn=3, part=1)
+        put_sec(264, make_efe_inline(make_fid("STREAM", 3, 1, True)))
+        # lbn 3 (phys 265): STREAM dir -> 00000.m2ts (small) & 00001.m2ts (large 2-extent main movie!)
+        put_sec(265, make_efe_inline(make_fid("00000.m2ts", 4, 1, False) + make_fid("00001.m2ts", 5, 1, False)))
+        # lbn 4 (phys 266): 00000.m2ts -> 1 sector at part0 lbn=20 (phys 280)
+        put_sec(266, make_efe_short_ad(SEC, [(SEC, 20)]))
+        # lbn 5 (phys 267): 00001.m2ts -> 2 contiguous sectors at part0 lbn=25 (phys 285) + lbn=26 (phys 286) = 4096 bytes
+        put_sec(267, make_efe_short_ad(2 * SEC, [(SEC, 25), (SEC, 26)]))
+
+        # Write real BDAV 192-byte M2TS sync bytes (0x47 at +4 and +196) at phys 285
+        m2ts_data = bytearray(2 * SEC)
+        m2ts_data[4] = 0x47
+        m2ts_data[4 + 192] = 0x47
+        m2ts_data[4 + 384] = 0x47
+        put_sec(285, m2ts_data)
+
+        def reader(start: int, length: int) -> bytes:
+            return bytes(img[start : start + length])
+
+        parsed = parse_bluray_iso_main_m2ts(reader)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["m2ts_name"], "00001.m2ts")
+        self.assertEqual(parsed["total_size"], 2 * SEC)
+        # Adjacent extents (285*2048, 2048) + (286*2048, 2048) coalesced into ONE span!
+        self.assertEqual(parsed["extents"], [(285 * SEC, 2 * SEC)])
+
+        # Multi-extent virtual-to-physical range mapping test
+        spans = map_virtual_range_to_physical_spans([(1000, 500), (5000, 600)], 400, 799)
+        self.assertEqual(spans, [(1400, 1499), (5000, 5299)])
+        self.assertEqual(parse_http_range_header("bytes=0-99", 1000), (0, 99))
+        self.assertEqual(parse_http_range_header("bytes=-100", 1000), (900, 999))
+
 
 if __name__ == "__main__":
     unittest.main()

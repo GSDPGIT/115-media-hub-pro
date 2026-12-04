@@ -1,8 +1,8 @@
 {
-  "version": "0.19.2",
-  "buildDate": "2026-12-04T12:38:00+08:00",
+  "version": "0.20.0",
+  "buildDate": "2026-12-04T13:35:00+08:00",
   "notes": [
-    "发布 0.19.2：升级 B 站同款像素级物理防碰撞零重叠弹幕引擎与多源 6 秒同文去重；新增可视化弹幕设置浮窗（字号/不透明度/滚动速度均支持滑块拖动与手动填数字，并支持显示区域与防重叠开关实时生效）"
+    "发布 0.20.0：新增蓝光/DVD 原盘 .iso 零下载在线虚拟 .m2ts 字节映射代理引擎（支持 UDF 2.50 Metadata Partition / 多段 Extent 合并 / SQLite 永久偏移缓存 / HTTP Range 任意拖拽），让 Emby 网页端及全客户端无缝播放 115 云盘蓝光原盘 .iso"
   ],
   "changelogUrl": "https://github.com/GSDPGIT/115-media-hub-pro/commits/main",
   "projectUrl": "https://github.com/GSDPGIT/115-media-hub-pro"
