@@ -1,8 +1,8 @@
 {
-  "version": "0.20.5",
-  "buildDate": "2026-12-04T20:32:00+08:00",
+  "version": "0.20.6",
+  "buildDate": "2026-12-04T23:20:00+08:00",
   "notes": [
-    "发布 0.20.5：修复 Emby 4.x 对 /emby/Users/Me 返回 500 Unrecognized Guid format 导致 VidHub/Infuse/SenPlayer 302 播放误报 403 令牌过期的兼容性问题"
+    "发布 0.20.6：后台新增「优先 302 直连格式（4K MP4/MKV 优先，ISO 原盘自动垫底）」开关与直连优先洗版策略，TG /search 与后台搜索全面优先输出 115 302 免转码直连源"
   ],
   "changelogUrl": "https://github.com/GSDPGIT/115-media-hub-pro/commits/main",
   "projectUrl": "https://github.com/GSDPGIT/115-media-hub-pro"

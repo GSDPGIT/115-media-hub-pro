@@ -26,6 +26,28 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
 DEFAULT_WASH_POLICIES: Dict[str, Dict[str, Any]] = {
+    "direct_play_first": {
+        "id": "direct_play_first",
+        "name": "302 直连优先（4K MP4/MKV 优先，自动洗掉 ISO）",
+        "description": "面向 VidHub / Infuse / Emby 302 外网直连场景：4K MP4/MKV/REMUX 绝对优先（同分优先 MP4），自动降权洗掉蓝光 ISO 原盘。",
+        "weights": {
+            "res_4k": 420,
+            "res_2k": 280,
+            "res_1080p": 160,
+            "res_low": -200,
+            "src_iso_bdmv": -260,
+            "src_remux": 110,
+            "src_bluray": 95,
+            "src_webdl_hq": 85,
+            "hdr_dovi": 60,
+            "hdr_hdr10plus": 45,
+            "hdr_hdr10": 35,
+            "audio_atmos_truehd": 35,
+            "audio_dtshdma": 25,
+            "cn_dub_sub": 35,
+            "fps_60": 15,
+        },
+    },
     "4k_quality_first": {
         "id": "4k_quality_first",
         "name": "4K 原盘画质优先（默认推荐）",
@@ -195,6 +217,10 @@ def score_media_item(
     if _FPS60_RE.search(text):
         score += w["fps_60"]
         tags.append("高帧率")
+
+    if valid_pid == "direct_play_first" and re.search(r"\.mp4\b|\bMP4\b", text, re.I) and "ISO原盘" not in tags:
+        score += 15.0
+        tags.append("MP4直连")
 
     gb = max(0.0, float(size_bytes or 0) / (1024 ** 3))
     score += min(45.0, round(gb * 0.55, 2))

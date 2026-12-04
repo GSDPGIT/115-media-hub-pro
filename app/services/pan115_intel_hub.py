@@ -1167,7 +1167,7 @@ def parse_intel_search_query(raw_query: str) -> Dict[str, Any]:
     }
 
 
-def _extract_episode_and_source_meta(item: Dict[str, Any]) -> Dict[str, Any]:
+def _extract_episode_and_source_meta(item: Dict[str, Any], prefer_direct_play: bool = True) -> Dict[str, Any]:
     title = str(item.get("clean_title") or "")
     content = str(item.get("clean_content") or "")
     tags = str(item.get("quality_tags") or "")
@@ -1202,8 +1202,24 @@ def _extract_episode_and_source_meta(item: Dict[str, Any]) -> Dict[str, Any]:
             res_norm = "1080P"
 
     q_score = {"4K": 400.0, "2K": 300.0, "1080P": 200.0}.get(res_norm, 100.0)
-    if re.search(r"REMUX|原盘|BDMV", probe_full, re.I):
-        q_score += 65.0
+    is_iso_disc = bool(re.search(r"(?:\.iso\b|BDMV|原盘|ISO原盘)", probe_full, re.I))
+    is_mp4 = bool(re.search(r"(?:\.mp4\b|\bMP4\b)", probe_full, re.I))
+    is_mkv = bool(re.search(r"(?:\.mkv\b|\bMKV\b|REMUX|WEB-DL|WEBRip|BluRay|Blu-ray)", probe_full, re.I))
+
+    if prefer_direct_play:
+        if is_iso_disc:
+            # 优先 302 直连格式开启时：ISO 原盘大幅降权垫底，仅在无 MP4/MKV 直连源时兜底
+            q_score -= 260.0
+        else:
+            if is_mp4:
+                q_score += 35.0
+            elif is_mkv:
+                q_score += 20.0
+            if re.search(r"\bREMUX\b", probe_full, re.I):
+                q_score += 40.0
+    else:
+        if re.search(r"REMUX|原盘|BDMV", probe_full, re.I):
+            q_score += 65.0
     if re.search(r"杜比|DoVi|\bDV\b|Dolby\s*Vision", probe_full, re.I):
         q_score += 45.0
     if re.search(r"HDR|HLG|高码", probe_full, re.I):
@@ -1249,16 +1265,18 @@ def rank_and_dedup_intel_items(
     ep_start: Optional[int] = None,
     ep_end: Optional[int] = None,
     prefer_single_source: bool = True,
+    prefer_direct_play: bool = True,
 ) -> List[Dict[str, Any]]:
     """影迷强迫症友好排序与去重引擎：
     1. 合集/全集整包优先；
-    2. 单集按「同源主源优先，缺集次优补漏」去重：优先全套取自覆盖最全、规格最统一的主来源，仅在主源缺集时由次优源补漏，并按集号升序排齐；
-    3. 指定单集/区间搜索时精准过滤并将匹配集号置顶按序展示。
+    2. 开启 prefer_direct_play 时优先 4K/1080P MP4/MKV/REMUX 直连源（同分优先 MP4），ISO 原盘自动垫底兜底；
+    3. 单集按「同源主源优先，缺集次优补漏」去重：优先全套取自覆盖最全、规格最统一的主来源，仅在主源缺集时由次优源补漏，并按集号升序排齐；
+    4. 指定单集/区间搜索时精准过滤并将匹配集号置顶按序展示。
     """
     enriched: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
     for raw in items:
         it = dict(raw)
-        meta = _extract_episode_and_source_meta(it)
+        meta = _extract_episode_and_source_meta(it, prefer_direct_play=prefer_direct_play)
         it["_is_pack"] = meta["is_pack"]
         it["_season_no"] = meta["season_no"]
         it["_ep_no"] = meta["ep_no"]
@@ -1373,6 +1391,7 @@ def search_115_intel(
     proxy_url: str = "",
     limit: int = 60,
     prefer_single_source: bool = True,
+    prefer_direct_play: bool = True,
 ) -> Dict[str, Any]:
     """全网 115 即时搜验一体引擎：支持单集/区间检索 + 合集优先 + 单集同源主源优先/缺集补漏去重排序。"""
     ensure_intel_tables(db_path)
@@ -1494,6 +1513,7 @@ def search_115_intel(
         ep_start=parsed_q["ep_start"],
         ep_end=parsed_q["ep_end"],
         prefer_single_source=prefer_single_source,
+        prefer_direct_play=prefer_direct_play,
     )
 
     # 3. 对前 N 条尚未验活（或超过 6 小时未复核）的结果实时执行 115 share/snap 验活！
@@ -1533,6 +1553,7 @@ def search_115_intel(
         ep_start=parsed_q["ep_start"],
         ep_end=parsed_q["ep_end"],
         prefer_single_source=prefer_single_source,
+        prefer_direct_play=prefer_direct_play,
     )[: max(1, min(200, int(limit)))]
 
     for r in final_ranked:

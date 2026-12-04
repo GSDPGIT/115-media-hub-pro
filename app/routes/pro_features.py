@@ -138,6 +138,7 @@ ALLOWED_PRO_CONFIG_KEYS = frozenset(
         "asr_model",
         "intel_auto_harvest",
         "intel_harvest_hours",
+        "prefer_direct_play_format",
         "sync_guard_enabled",
         "sync_guard_max_ratio",
         "sync_guard_min_count",

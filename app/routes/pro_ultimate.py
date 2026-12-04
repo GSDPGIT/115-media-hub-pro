@@ -244,6 +244,7 @@ async def api_intel_search(request: Request) -> Dict[str, Any]:
         cookie=_get_115_cookie(cfg),
         pansou_url=pansou_url,
         proxy_url=_get_tg_proxy_url(cfg),
+        prefer_direct_play=bool(pro.get("prefer_direct_play_format", True)),
     )
 
 

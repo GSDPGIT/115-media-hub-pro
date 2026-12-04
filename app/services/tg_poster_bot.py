@@ -927,6 +927,11 @@ def poll_telegram_bot_commands_once(
                     )
                 else:
                     from .pan115_intel_hub import search_115_intel
+                    try:
+                        from ..config import get_config as _get_app_cfg
+                        _pro_direct = bool(((_get_app_cfg().get("pro_suite") or {})).get("prefer_direct_play_format", True))
+                    except Exception:
+                        _pro_direct = True
 
                     res = search_115_intel(
                         db_path=db_path,
@@ -937,6 +942,7 @@ def poll_telegram_bot_commands_once(
                         proxy_url=proxy_url,
                         limit=48,
                         prefer_single_source=True,
+                        prefer_direct_play=_pro_direct,
                     )
                     items = res.get("items") or []
                     if not items:

@@ -367,6 +367,7 @@
                 <label class="inline-flex items-center gap-2"><input id="pro-sync-guard-enabled" type="checkbox" checked class="rounded"><span>启用目录树「&gt;1% 防误删熔断」</span></label>
                 <label class="inline-flex items-center gap-2"><input id="pro-enable-web-danmu" type="checkbox" checked class="rounded"><span>启用 Emby Web 弹幕与外置播放器注入</span></label>
                 <label class="inline-flex items-center gap-2"><input id="pro-intel-auto-harvest" type="checkbox" checked class="rounded"><span>启用后台定时无感抓取 115 频道库</span></label>
+                <label class="inline-flex items-center gap-2"><input id="pro-prefer-direct-play" type="checkbox" checked class="rounded"><span>优先 302 直连格式（4K MP4/MKV 优先，ISO 原盘自动垫底）</span></label>
                 <label class="inline-flex items-center gap-2"><input id="pro-enable-cat-routing" type="checkbox" class="rounded"><span>接收夹启用 `category.yaml` 二级分流</span></label>
                 <label class="inline-flex items-center gap-2"><input id="pro-tg-cmds-enabled" type="checkbox" class="rounded"><span>启用 TG 交互指令</span></label>
                 <label class="inline-flex items-center gap-2"><input id="pro-tg-allow-save" type="checkbox" class="rounded"><span>允许 TG `/save` 转存写指令</span></label>
@@ -396,6 +397,7 @@
                 <input id="pro-wash-title" type="text" value="寄生虫.Parasite.2019.2160p.UHD.BluRay.REMUX.DV.HDR10+.TrueHD.Atmos.7.1-国粤双语特效.mkv" class="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
                 <div class="flex gap-2">
                     <select id="pro-wash-policy" class="rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-slate-100">
+                        <option value="direct_play_first">302 直连优先（MP4/MKV 优先，洗掉 ISO）</option>
                         <option value="4k_quality_first">4K 原盘画质优先</option>
                         <option value="dolby_vision_first">杜比视界优先</option>
                     </select>
@@ -577,6 +579,7 @@
                         document.getElementById('pro-sync-guard-enabled').checked = p.sync_guard_enabled !== false;
                         document.getElementById('pro-enable-web-danmu').checked = p.enable_web_danmu !== false;
                         document.getElementById('pro-intel-auto-harvest').checked = p.intel_auto_harvest !== false;
+                        document.getElementById('pro-prefer-direct-play').checked = p.prefer_direct_play_format !== false;
                         document.getElementById('pro-enable-cat-routing').checked = !!p.enable_category_routing;
                         document.getElementById('pro-tg-cmds-enabled').checked = !!p.tg_bot_commands_enabled;
                         document.getElementById('pro-tg-allow-save').checked = !!p.tg_bot_allow_save;
@@ -1147,6 +1150,7 @@
                     sync_guard_enabled: document.getElementById('pro-sync-guard-enabled').checked,
                     enable_web_danmu: document.getElementById('pro-enable-web-danmu').checked,
                     intel_auto_harvest: document.getElementById('pro-intel-auto-harvest').checked,
+                    prefer_direct_play_format: document.getElementById('pro-prefer-direct-play').checked,
                     enable_category_routing: document.getElementById('pro-enable-cat-routing').checked,
                     tg_bot_commands_enabled: document.getElementById('pro-tg-cmds-enabled').checked,
                     tg_bot_allow_save: document.getElementById('pro-tg-allow-save').checked,
