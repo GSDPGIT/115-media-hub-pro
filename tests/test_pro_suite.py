@@ -1244,6 +1244,17 @@ movie:
         self.assertFalse(_is_direct_video_stream_tail("hls1/main/0.ts"))
         self.assertFalse(_is_direct_video_stream_tail("Subtitles/0/Stream.vtt"))
 
+        # 7. Danmu multi-source 6s duplicate dedup & Bilibili settings panel controls
+        from app.services.danmu_gateway import EMBY_WEB_INJECT_SNIPPET, parse_dandan_comments_for_canvas
+        ded = parse_dandan_comments_for_canvas([
+            {"p": "10.0,1,16777215", "m": "谢贤演得确实好"},
+            {"p": "10.8,1,16777215", "m": "谢贤演得确实好！"},
+            {"p": "18.5,1,16777215", "m": "谢贤演得确实好"},
+        ])
+        self.assertEqual(len(ded), 2)
+        for token in ("mh-dm-size-range", "mh-dm-size-num", "mh-dm-op-range", "mh-dm-op-num", "mh-dm-no-overlap", "allocateTrack"):
+            self.assertIn(token, EMBY_WEB_INJECT_SNIPPET)
+
 
 if __name__ == "__main__":
     unittest.main()

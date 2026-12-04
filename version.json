@@ -1,8 +1,8 @@
 {
-  "version": "0.19.1",
-  "buildDate": "2026-12-04T12:08:00+08:00",
+  "version": "0.19.2",
+  "buildDate": "2026-12-04T12:38:00+08:00",
   "notes": [
-    "发布 0.19.1：修复 /emby302 网关 PlaybackInfo 重复拼接前缀导致 404 及 Emby 网页端关闭硬件转码报「当前没有兼容的流」问题；仅拦截纯直连流放行 HLS/字幕；支持 HLS blob 播放场景下零点击自动加载弹幕"
+    "发布 0.19.2：升级 B 站同款像素级物理防碰撞零重叠弹幕引擎与多源 6 秒同文去重；新增可视化弹幕设置浮窗（字号/不透明度/滚动速度均支持滑块拖动与手动填数字，并支持显示区域与防重叠开关实时生效）"
   ],
   "changelogUrl": "https://github.com/GSDPGIT/115-media-hub-pro/commits/main",
   "projectUrl": "https://github.com/GSDPGIT/115-media-hub-pro"
