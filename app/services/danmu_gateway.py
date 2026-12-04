@@ -402,9 +402,36 @@ EMBY_WEB_INJECT_SNIPPET = """
   let dmEnabled = (localStorage.getItem('mh_dm_enabled') !== '0');
   let dmOpacity = parseFloat(localStorage.getItem('mh_dm_opacity') || '0.88');
   let dmComments = [], dmCursor = 0, lastAutoKey = '', lastAutoAt = 0;
+  let lastPlayedItemId = '', lastEmbyToken = '';
   const trackBusyUntil = new Array(10).fill(0);
 
+  function captureFromUrl(u) {
+    try {
+      const s = String(u || '');
+      const mi = s.match(/\\/Items\\/([A-Za-z0-9_-]+)\\/PlaybackInfo/i) || s.match(/\\/(?:Videos|videos)\\/([A-Za-z0-9_-]+)\\//);
+      if (mi) lastPlayedItemId = mi[1];
+      const mt = s.match(/[?&](?:api_key|X-Emby-Token)=([^&#]+)/i);
+      if (mt) lastEmbyToken = decodeURIComponent(mt[1]);
+    } catch (e) {}
+  }
+
+  try {
+    const _origFetch = window.fetch;
+    if (typeof _origFetch === 'function') {
+      window.fetch = function(input, init) {
+        captureFromUrl(typeof input === 'string' ? input : (input && input.url));
+        return _origFetch.apply(this, arguments);
+      };
+    }
+    const _origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      captureFromUrl(url);
+      return _origOpen.apply(this, arguments);
+    };
+  } catch (e) {}
+
   function getEmbyToken(v) {
+    if (lastEmbyToken) return lastEmbyToken;
     try {
       if (v && v.currentSrc) {
         const u = new URL(v.currentSrc, window.location.href);
@@ -432,6 +459,7 @@ EMBY_WEB_INJECT_SNIPPET = """
     if (m1) return m1[1];
     const m2 = src.match(/[?&]MediaSourceId=(?:mediasource_)?([A-Za-z0-9_-]+)/i);
     if (m2) return m2[1];
+    if (lastPlayedItemId) return lastPlayedItemId;
     const h = window.location.hash || '';
     const m3 = h.match(/[?&]id=([A-Za-z0-9_-]+)/i);
     return m3 ? m3[1] : '';

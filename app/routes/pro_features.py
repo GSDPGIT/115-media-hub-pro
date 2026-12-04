@@ -552,9 +552,24 @@ async def api_emby302_cleanup_temp() -> Dict[str, Any]:
     }
 
 
+def _is_direct_video_stream_tail(stream_tail: str) -> bool:
+    """仅拦截真正的视频直连流 (stream / stream.mkv / original / original.mp4)，放行字幕、HLS(m3u8/ts)与缩略图等子路径。"""
+    tail = str(stream_tail or "").strip().lstrip("/").lower()
+    if "/" in tail:
+        return False
+    if tail.endswith((".m3u8", ".ts", ".m4s", ".mpd", ".vtt", ".srt", ".ass", ".ssa", ".jpg", ".png", ".webp", ".bif")):
+        return False
+    return tail in ("stream", "original") or tail.startswith(("stream.", "original."))
+
+
 async def _handle_emby_302_stream(server_id: str, item_id: str, stream_tail: str, request: Request) -> Response:
     if is_blocked_security_uri(request.url.path):
         return Response(status_code=403, content="Forbidden by Security Shield")
+    if not _is_direct_video_stream_tail(stream_tail):
+        rel_upstream = f"emby/Videos/{item_id}/{stream_tail.lstrip('/')}"
+        if server_id:
+            rel_upstream = f"s/{server_id}/{rel_upstream}"
+        return await public_emby_security_gateway(rel_upstream, request)
     if not _SAFE_ID_RE.match(str(item_id or "")):
         return JSONResponse(status_code=400, content={"ok": False, "msg": "非法的条目 ID"})
 
@@ -702,13 +717,17 @@ async def _handle_emby_302_stream(server_id: str, item_id: str, stream_tail: str
 
 
 @public_pro_router.api_route("/emby302/Videos/{item_id}/{stream_tail:path}", methods=["GET", "HEAD"])
+@public_pro_router.api_route("/emby302/videos/{item_id}/{stream_tail:path}", methods=["GET", "HEAD"])
 @public_pro_router.api_route("/emby302/emby/Videos/{item_id}/{stream_tail:path}", methods=["GET", "HEAD"])
+@public_pro_router.api_route("/emby302/emby/videos/{item_id}/{stream_tail:path}", methods=["GET", "HEAD"])
 async def public_emby_302_stream(item_id: str, stream_tail: str, request: Request) -> Response:
     return await _handle_emby_302_stream("", item_id, stream_tail, request)
 
 
 @public_pro_router.api_route("/emby302/s/{server_id}/Videos/{item_id}/{stream_tail:path}", methods=["GET", "HEAD"])
+@public_pro_router.api_route("/emby302/s/{server_id}/videos/{item_id}/{stream_tail:path}", methods=["GET", "HEAD"])
 @public_pro_router.api_route("/emby302/s/{server_id}/emby/Videos/{item_id}/{stream_tail:path}", methods=["GET", "HEAD"])
+@public_pro_router.api_route("/emby302/s/{server_id}/emby/videos/{item_id}/{stream_tail:path}", methods=["GET", "HEAD"])
 async def public_multi_emby_302_stream(server_id: str, item_id: str, stream_tail: str, request: Request) -> Response:
     return await _handle_emby_302_stream(server_id, item_id, stream_tail, request)
 
@@ -889,17 +908,40 @@ async def public_emby_security_gateway(full_path: str, request: Request) -> Resp
                 pb_obj = json.loads(up_resp.content.decode("utf-8", "ignore"))
                 m_id_match = re.search(r"/items/([^/?]+)/playbackinfo", "/" + rel_path, re.I)
                 pb_item_id = m_id_match.group(1) if m_id_match else ""
-                # 仅当客户端本身使用 query api_key 时保留透传；头认证客户端继续走 X-Emby-Token 避免凭据进入 URL 日志
-                raw_q_key = str(request.query_params.get("api_key") or "").strip()
+                x_client = str(
+                    request.query_params.get("X-Emby-Client")
+                    or request.headers.get("x-emby-client")
+                    or ""
+                ).lower()
+                ua_low = str(request.headers.get("user-agent") or "").lower()
+                is_web_browser = (
+                    "emby web" in x_client
+                    or (
+                        not x_client
+                        and "mozilla/" in ua_low
+                        and not any(k in ua_low for k in ("infuse", "vidhub", "senplayer", "hills", "potplayer", "mpv", "iina", "vlc", "kodi"))
+                    )
+                )
+                # 仅当客户端本身在 query 中携带了令牌时透传（兼容 api_key 与 X-Emby-Token）
+                raw_q_key = str(
+                    request.query_params.get("api_key")
+                    or request.query_params.get("X-Emby-Token")
+                    or ""
+                ).strip()
                 if isinstance(pb_obj, dict) and isinstance(pb_obj.get("MediaSources"), list):
                     for ms in pb_obj["MediaSources"]:
                         if not isinstance(ms, dict):
                             continue
+                        if is_web_browser:
+                            # 网页端浏览器无法原生解码 DTS/TrueHD/Atmos/部分 HEVC MKV：保留 Emby 原生转码与直连协商，绝不强关转码或破坏 DirectStreamUrl！
+                            continue
                         ms_id = str(ms.get("Id") or "")
                         target_item = pb_item_id or str(ms.get("ItemId") or ms_id.replace("mediasource_", ""))
-                        container = str(ms.get("Container") or "mkv").lstrip(".") or "mkv"
+                        raw_c = str(ms.get("Container") or "").strip().lstrip(".").lower()
+                        container = "mkv" if (not raw_c or raw_c == "strm") else raw_c
                         ak_part = f"&api_key={urllib.parse.quote(raw_q_key)}" if raw_q_key else ""
-                        stream_u = f"{mount_prefix}/Videos/{target_item}/stream.{container}?MediaSourceId={urllib.parse.quote(ms_id)}&Static=true{ak_part}"
+                        # Emby 客户端会自动在相对 DirectStreamUrl 前拼接 serverAddress (/emby302/emby)，切勿重复拼 mount_prefix！
+                        stream_u = f"/Videos/{target_item}/stream.{container}?MediaSourceId={urllib.parse.quote(ms_id)}&Static=true{ak_part}"
                         ms["IsRemote"] = False
                         ms["Protocol"] = "File"
                         ms["SupportsDirectPlay"] = False

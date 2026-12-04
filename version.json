@@ -1,8 +1,8 @@
 {
-  "version": "0.19.0",
-  "buildDate": "2026-12-04T02:15:00+08:00",
+  "version": "0.19.1",
+  "buildDate": "2026-12-04T12:08:00+08:00",
   "notes": [
-    "发布 0.19.0：TMDB智能国别分类与剧集同目录合并入库；搜片支持单集/区间筛选(E01-E12/第6-12集)与「合集优先+单集同源主源优先、缺集次优补漏」强迫症去重排序；TG新增翻页按钮与一键打包全存；Emby Web /emby302 开播零点击自动弹幕+一键开关，并支持.xml+.danmu.zh.ass全客户端弹幕落地"
+    "发布 0.19.1：修复 /emby302 网关 PlaybackInfo 重复拼接前缀导致 404 及 Emby 网页端关闭硬件转码报「当前没有兼容的流」问题；仅拦截纯直连流放行 HLS/字幕；支持 HLS blob 播放场景下零点击自动加载弹幕"
   ],
   "changelogUrl": "https://github.com/GSDPGIT/115-media-hub-pro/commits/main",
   "projectUrl": "https://github.com/GSDPGIT/115-media-hub-pro"

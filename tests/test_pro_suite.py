@@ -1235,6 +1235,15 @@ movie:
         self.assertIn("&H000000FF", ass_out)
         self.assertIn("前方高能！", ass_out)
 
+        # 6. /emby302 stream tail filter must allow HLS/subtitles passthrough and only intercept stream/original
+        from app.routes.pro_features import _is_direct_video_stream_tail
+        self.assertTrue(_is_direct_video_stream_tail("stream.mkv"))
+        self.assertTrue(_is_direct_video_stream_tail("original.mp4"))
+        self.assertTrue(_is_direct_video_stream_tail("stream"))
+        self.assertFalse(_is_direct_video_stream_tail("master.m3u8"))
+        self.assertFalse(_is_direct_video_stream_tail("hls1/main/0.ts"))
+        self.assertFalse(_is_direct_video_stream_tail("Subtitles/0/Stream.vtt"))
+
 
 if __name__ == "__main__":
     unittest.main()
