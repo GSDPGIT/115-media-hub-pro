@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import re
@@ -280,14 +281,31 @@ def _parse_udf_main_stream(range_reader: Callable[[int, int], bytes]) -> Optiona
                 if not is_d and fn.lower().endswith(".vob") and not fn.lower().endswith("_0.vob"):
                     candidate_files.append((fn, flbn, fpr, "video/mpeg"))
 
+    def _inspect_cand(cand: Tuple[str, int, int, str]) -> Optional[Tuple[str, str, Dict[str, Any]]]:
+        fn, flbn, fpr, mime = cand
+        try:
+            fe = _parse_fe(_read_logical(flbn, fpr, _SECTOR), 0)
+            if fe and fe["extents"] and int(fe["info_len"] or 0) > 0:
+                return (fn, mime, fe)
+        except Exception:
+            pass
+        return None
+
+    parsed_cands: List[Tuple[str, str, Dict[str, Any]]] = []
+    if len(candidate_files) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(candidate_files))) as pool:
+            for item in pool.map(_inspect_cand, candidate_files[:240]):
+                if item:
+                    parsed_cands.append(item)
+    else:
+        for cand in candidate_files:
+            item = _inspect_cand(cand)
+            if item:
+                parsed_cands.append(item)
+
     best: Optional[Dict[str, Any]] = None
-    for fn, flbn, fpr, mime in candidate_files:
-        fe = _parse_fe(_read_logical(flbn, fpr, _SECTOR), 0)
-        if not fe or not fe["extents"]:
-            continue
+    for fn, mime, fe in parsed_cands:
         info_len = int(fe["info_len"] or 0)
-        if info_len <= 0:
-            continue
         if best is None or info_len > best["total_size"]:
             phys_extents: List[Tuple[int, int]] = []
             rem = info_len
