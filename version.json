@@ -1,8 +1,8 @@
 {
-  "version": "0.20.4",
-  "buildDate": "2026-12-04T15:15:00+08:00",
+  "version": "0.20.5",
+  "buildDate": "2026-12-04T20:32:00+08:00",
   "notes": [
-    "发布 0.20.4：新增服务端 ?q=115 过滤高速深挖引擎与非 TG 全网 PanSou 25+ 站点 115 聚合采集器，扩展 Lsp115/tgsearchers7 等高产频道，支持快速扩库至 60,000+ 纯 115 影视资源"
+    "发布 0.20.5：修复 Emby 4.x 对 /emby/Users/Me 返回 500 Unrecognized Guid format 导致 VidHub/Infuse/SenPlayer 302 播放误报 403 令牌过期的兼容性问题"
   ],
   "changelogUrl": "https://github.com/GSDPGIT/115-media-hub-pro/commits/main",
   "projectUrl": "https://github.com/GSDPGIT/115-media-hub-pro"

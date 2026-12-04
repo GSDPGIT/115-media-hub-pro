@@ -468,6 +468,7 @@ def authorize_emby_item_playback(
 
     if not is_exact_server_key:
         me_req = urllib.request.Request(f"{base}/emby/Users/Me", headers=caller_headers)
+        emby_v4_no_me_endpoint = False
         try:
             with urllib.request.urlopen(me_req, timeout=timeout) as me_resp:
                 me_data = json.loads(me_resp.read().decode("utf-8", "ignore"))
@@ -479,11 +480,15 @@ def authorize_emby_item_playback(
         except EmbyPlaybackAuthError:
             raise
         except urllib.error.HTTPError as he:
-            code = 401 if he.code == 401 else 403
-            raise EmbyPlaybackAuthError("Emby 播放令牌无效或已过期", status_code=code) from he
+            # Emby 4.x 将 /emby/Users/Me 中的 "Me" 按 GUID 解析并返回 400/404/500（而非 401/403 令牌拒绝）
+            if he.code in (400, 404, 500):
+                emby_v4_no_me_endpoint = True
+            else:
+                code = 401 if he.code == 401 else 403
+                raise EmbyPlaybackAuthError("Emby 播放令牌无效或已过期", status_code=code) from he
         except Exception as exc:
             raise EmbyPlaybackAuthError(f"Emby 用户鉴权失败: {exc}", status_code=502) from exc
-        if not user_id:
+        if not user_id and not emby_v4_no_me_endpoint:
             raise EmbyPlaybackAuthError("无法确认 Emby 播放用户身份", status_code=401)
 
     # 2. 使用调用方自身令牌校验该条目与媒体源的访问权限
