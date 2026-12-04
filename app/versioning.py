@@ -12,7 +12,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(__file__))
 VERSION_FILE = os.path.join(BASE_DIR, "version.json")
 VERSION_SOURCE_URL = os.environ.get(
     "VERSION_SOURCE_URL",
-    "https://raw.githubusercontent.com/xianer235/115-media-hub/main/version.json",
+    "https://raw.githubusercontent.com/GSDPGIT/115-media-hub-pro/main/version.json",
 )
 VERSION_CACHE_TTL = int(os.environ.get("VERSION_CACHE_TTL", 6 * 3600))
 

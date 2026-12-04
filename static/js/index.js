@@ -345,8 +345,8 @@
         const RESOURCE_POLL_IDLE_INTERVAL = 60000;
         const VERSION_REFRESH_INTERVAL = 1000 * 60 * 15;
         const SIGN115_REFRESH_INTERVAL = 1000 * 60;
-        const VERSION_FALLBACK_PROJECT_URL = 'https://github.com/xianer235/115-media-hub';
-        const VERSION_FALLBACK_CHANGELOG_URL = 'https://github.com/xianer235/115-media-hub/blob/main/CHANGELOG.md';
+        const VERSION_FALLBACK_PROJECT_URL = 'https://github.com/GSDPGIT/115-media-hub-pro';
+        const VERSION_FALLBACK_CHANGELOG_URL = 'https://github.com/GSDPGIT/115-media-hub-pro/commits/main';
         const RESOURCE_FOLDER_MEMORY_LEGACY_KEY = 'resource-folder-selection-v1';
         const RESOURCE_FOLDER_MEMORY_KEY = 'resource-folder-selection-v2';
         const RESOURCE_IMPORT_DELAY_MEMORY_KEY = 'resource-import-delay-seconds-v1';
@@ -673,14 +673,6 @@
         function toggleShellMoreMenu(force = null) {
             shellMoreMenuOpen = typeof force === 'boolean' ? force : !shellMoreMenuOpen;
             syncShellMoreMenuState();
-        }
-
-        // 「支持这个项目」入口：切到关于页并滚到赞赏区块，不新占一个一级导航位
-        function openAboutSupport() {
-            void switchTab('about').then(() => {
-                const target = document.getElementById('about-support');
-                if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            });
         }
 
         function syncMainTabRowState() {

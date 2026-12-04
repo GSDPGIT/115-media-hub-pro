@@ -3,7 +3,7 @@
 // @namespace    http://tampermonkey.net/
 // @version      2.7.2
 // @description  检测网页 magnet / torrent / 115 / 夸克分享链接并生成快捷按钮（点 115 后的弹窗内可一键复制磁力）
-// @author       仙儿
+// @author       115 Media Hub Pro
 // @license      MIT
 // @match        *://*/*
 // @connect      *

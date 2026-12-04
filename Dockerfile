@@ -2,10 +2,10 @@ ARG PYTHON_IMAGE=python:3.12.13-slim-bookworm
 FROM ${PYTHON_IMAGE}
 
 ARG APP_VERSION=dev
-LABEL org.opencontainers.image.title="115-media-hub" \
+LABEL org.opencontainers.image.title="115-media-hub-pro" \
       org.opencontainers.image.version="${APP_VERSION}" \
-      org.opencontainers.image.description="FastAPI media automation hub for 115 and AList/OpenList" \
-      org.opencontainers.image.source="https://github.com/xianer235/115-media-hub"
+      org.opencontainers.image.description="FastAPI media automation hub for 115, Emby 302, Danmu, AI Subtitles and Blu-ray ISO streaming" \
+      org.opencontainers.image.source="https://github.com/GSDPGIT/115-media-hub-pro"
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_ROOT_USER_ACTION=ignore \

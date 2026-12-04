@@ -70,7 +70,7 @@ class ServarrSystemStatus(BaseModel):
     runtimeName: str = ""
     startTime: str = ""
     packageVersion: str = ""
-    packageAuthor: str = "xianer235"
+    packageAuthor: str = "GSDPGIT"
     packageUpdateMechanism: str = "builtIn"
     packageUpdateMechanismMessage: str = ""
 

@@ -12,7 +12,7 @@
 ### Docker（推荐）
 
 ```bash
-git clone https://github.com/xianer235/115-media-hub.git
+git clone https://github.com/GSDPGIT/115-media-hub-pro.git
 cd 115-media-hub
 cp .env.example .env
 ```
@@ -91,7 +91,7 @@ node --check static/js/modules/xxx.js
 
 ## 报告问题
 
-用 [Issue 模板](https://github.com/xianer235/115-media-hub/issues/new/choose) 提交，填清版本号、部署方式和日志。
+用 [Issue 模板](https://github.com/GSDPGIT/115-media-hub-pro/issues/new/choose) 提交，填清版本号、部署方式和日志。
 
 **日志里的 `115 Cookie`、`webhook_secret`、账号密码请打码**（保留前 4 位够定位就行）。完整 Cookie 等于账号控制权，公开贴出来会被扫走。
 

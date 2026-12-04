@@ -4,7 +4,7 @@
 
 ## 支持范围
 
-只处理**最新发布版本**（见 [Releases](https://github.com/xianer235/115-media-hub/releases)）的问题。旧版本请先升级再验证。
+只处理**最新发布版本**（见 [Releases](https://github.com/GSDPGIT/115-media-hub-pro/releases)）的问题。旧版本请先升级再验证。
 
 ## 算安全问题的情况
 
