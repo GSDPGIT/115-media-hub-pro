@@ -31,6 +31,10 @@ DEFAULT_115_CHANNELS: List[Dict[str, str]] = [
     {"id": "gimy100", "name": "剧迷115影视完结频道"},
     {"id": "gimy115iso", "name": "剧迷115影视原盘频道"},
     {"id": "vip115hot", "name": "懒狗集中营115高分影视"},
+    {"id": "Lsp115", "name": "Lsp115资源分享频道"},
+    {"id": "tgsearchers7", "name": "TG全网影视聚合频道"},
+    {"id": "yeqingjie_GJG666", "name": "爷青回动画影视115频道"},
+    {"id": "taoxgzy", "name": "淘资源115合集频道"},
     {"id": "dianying4k", "name": "4K影视屋蓝光无损"},
     {"id": "ysxb48", "name": "115网盘资源发布"},
     {"id": "oneonefivewpfx", "name": "115网盘资源收藏"},
@@ -662,6 +666,220 @@ def harvest_channels_backfill(
         "harvested_count": saved_count,
         "pages_by_channel": pages_map,
         "errors": errors,
+        "stats": get_intel_stats(db_path),
+    }
+
+
+def harvest_channels_filtered_115(
+    db_path: str,
+    proxy_url: str = "",
+    query_domains: Sequence[str] = ("115cdn.com", "115.com/s/"),
+    pages_per_query: int = 120,
+    max_workers: int = 8,
+    channel_ids: Optional[Sequence[str]] = None,
+    target_total: int = 0,
+    timeout: int = 12,
+) -> Dict[str, Any]:
+    """服务端 115 关键词过滤高速深挖：利用 `t.me/s/<ch>?q=115cdn.com&before=<id>` 跳过非 115 噪音，
+    直接以每页 ~20 条纯 115 链接的效率并发扫空千万级综合频道历史，并分批落库。"""
+    ensure_intel_tables(db_path)
+    all_chs = list_intel_channels(db_path)
+    if channel_ids:
+        want = set(channel_ids)
+        channels = [c for c in all_chs if c["channel_id"] in want]
+    else:
+        channels = [c for c in all_chs if int(c.get("enabled") or 0) == 1]
+    if not channels:
+        return {"ok": True, "mode": "filtered_115", "harvested_count": 0, "stats": get_intel_stats(db_path)}
+
+    opener = build_http_opener(proxy_url)
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
+    max_pages = max(1, min(600, int(pages_per_query or 120)))
+    stop_event = threading.Event()
+    db_write_lock = threading.Lock()
+    saved_total = [0]
+
+    def _current_count() -> int:
+        c = sqlite3.connect(db_path, timeout=15)
+        try:
+            return int(c.execute("SELECT COUNT(*) FROM pan115_intel_items").fetchone()[0] or 0)
+        finally:
+            c.close()
+
+    def _crawl_ch_query(task: Tuple[str, str]) -> Tuple[str, str, int, int, str]:
+        cid, q = task
+        if stop_event.is_set():
+            return cid, q, 0, 0, ""
+        before_cursor = 0
+        pages_done = 0
+        items_found = 0
+        buf: List[Dict[str, Any]] = []
+        try:
+            for _ in range(max_pages):
+                if stop_event.is_set():
+                    break
+                url = f"https://t.me/s/{urllib.parse.quote(cid)}?q={urllib.parse.quote(q)}"
+                if before_cursor > 0:
+                    url += f"&before={before_cursor}"
+                req = urllib.request.Request(url, headers={"User-Agent": ua})
+                with opener.open(req, timeout=timeout) as resp:
+                    page_html = resp.read().decode("utf-8", "ignore")
+
+                batch, _ = extract_115_entries_from_tg_page(page_html, default_channel=cid)
+                pages_done += 1
+                if batch:
+                    buf.extend(batch)
+                    items_found += len(batch)
+
+                if len(buf) >= 120:
+                    with db_write_lock:
+                        saved_total[0] += _upsert_intel_entries(db_path, buf)
+                        buf.clear()
+                        if target_total > 0 and _current_count() >= target_total:
+                            stop_event.set()
+                            break
+
+                msg_ids = [int(m) for m in re.findall(rf'data-post="{re.escape(cid)}/(\d+)"', page_html, re.I)]
+                if not msg_ids:
+                    break
+                min_id = min(msg_ids)
+                if before_cursor > 0 and min_id >= before_cursor:
+                    break
+                before_cursor = min_id
+                if min_id <= 1:
+                    break
+                time.sleep(0.12)
+            if buf:
+                with db_write_lock:
+                    saved_total[0] += _upsert_intel_entries(db_path, buf)
+                    buf.clear()
+            return cid, q, items_found, pages_done, ""
+        except Exception as exc:
+            if buf:
+                with db_write_lock:
+                    saved_total[0] += _upsert_intel_entries(db_path, buf)
+                    buf.clear()
+            return cid, q, items_found, pages_done, str(exc)[:100]
+
+    tasks = [(c["channel_id"], q) for q in query_domains for c in channels]
+    summary: Dict[str, int] = {}
+    errors: Dict[str, str] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(12, int(max_workers)))) as pool:
+        for cid, q, found, pdone, err in pool.map(_crawl_ch_query, tasks):
+            summary[f"{cid}:{q}"] = found
+            if err:
+                errors[f"{cid}:{q}"] = err
+
+    return {
+        "ok": True,
+        "mode": "filtered_115",
+        "harvested_count": saved_total[0],
+        "by_channel_query": summary,
+        "errors": errors,
+        "stats": get_intel_stats(db_path),
+    }
+
+
+DEFAULT_NON_TG_115_KEYWORDS: List[str] = [
+    # 年份横扫（影视全覆盖）
+    "2026", "2025", "2024", "2023", "2022", "2021", "2020", "2019", "2018", "2017",
+    "2016", "2015", "2014", "2013", "2012", "2011", "2010", "2009", "2008", "2007",
+    "2006", "2005", "2004", "2003", "2002", "2001", "2000", "1999", "1998", "1997",
+    "1996", "1995", "1994", "1993", "1992", "1991", "1990",
+    # 画质/格式/版本高频词
+    "4K", "2160p", "REMUX", "原盘", "蓝光", "杜比视界", "HDR", "1080p", "国语", "粤语",
+    "双语", "特效字幕", "未删减", "导演剪辑", "全集", "合集", "系列", "三部曲", "完整版",
+    # 题材/地区/类型
+    "电影", "美剧", "韩剧", "日剧", "港剧", "国产剧", "英剧", "台剧", "泰剧", "动漫",
+    "番剧", "国漫", "日漫", "纪录片", "BBC", "Netflix", "HBO", "Disney", "AppleTV",
+    "动作", "科幻", "悬疑", "惊悚", "恐怖", "喜剧", "爱情", "犯罪", "战争", "武侠",
+    "古装", "奇幻", "冒险", "动画", "高分", "豆瓣", "奥斯卡", "经典",
+    # 热门系列/导演/演员
+    "漫威", "复仇者", "蜘蛛侠", "蝙蝠侠", "变形金刚", "速度与激情", "谍中谍", "007",
+    "哈利波特", "指环王", "星球大战", "阿凡达", "侏罗纪", "异形", "终结者", "黑客帝国",
+    "周星驰", "成龙", "刘德华", "梁朝伟", "林正英", "张国荣", "宫崎骏", "新海诚", "柯南",
+    "海贼王", "火影", "龙珠", "进击的巨人", "鬼灭之刃", "庆余年", "三体", "权力的游戏",
+    "绝命毒师", "行尸走肉", "老友记", "生活大爆炸", "越狱", "西部世界", "怪奇物语",
+]
+
+
+def harvest_pansou_web_115(
+    db_path: str,
+    pansou_url: str = "http://192.168.8.2:18888/api/search",
+    keywords: Optional[Sequence[str]] = None,
+    max_workers: int = 4,
+    timeout: int = 25,
+) -> Dict[str, Any]:
+    """非 TG 全网站点 115 采集器：调用本地 PanSou 插件引擎 (`src=plugin`, `cloud_types=['115']`)
+    聚合抓取 25+ 影视/盘搜网站的 115 分享链接，自动去重净化入库。"""
+    ensure_intel_tables(db_path)
+    kw_list = list(keywords) if keywords else list(DEFAULT_NON_TG_115_KEYWORDS)
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
+    db_write_lock = threading.Lock()
+    saved_total = [0]
+    errors: Dict[str, str] = {}
+
+    def _query_one(kw: str) -> Tuple[str, int, str]:
+        try:
+            payload = json.dumps({
+                "kw": kw,
+                "cloud_types": ["115"],
+                "src": "plugin",
+                "res": "merge",
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                pansou_url,
+                data=payload,
+                headers={"Content-Type": "application/json", "User-Agent": ua},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8", "ignore"))
+            merged = (data.get("data") or {}).get("merged_by_type") or {}
+            items_115 = merged.get("115") or []
+            entries: List[Dict[str, Any]] = []
+            for it in items_115:
+                raw_url = str(it.get("url") or "").strip()
+                m = _SHARE_115_RE.search(raw_url)
+                if not m:
+                    continue
+                sc = m.group(1)
+                pwd = str(it.get("password") or m.group(2) or "").strip()
+                note = str(it.get("note") or "").strip()
+                source = str(it.get("source") or "pansou_web").strip()
+                cleaned = clean_tg_channel_post(note or kw)
+                canonical_url = f"https://115cdn.com/s/{sc}" + (f"?password={pwd}" if pwd else "")
+                entries.append({
+                    "share_code": sc,
+                    "receive_code": pwd,
+                    "share_url": canonical_url,
+                    "clean_title": cleaned["clean_title"],
+                    "clean_content": cleaned["clean_content"],
+                    "year": cleaned["year"],
+                    "resolution": cleaned["resolution"],
+                    "quality_tags": cleaned["quality_tags"],
+                    "channel_id": f"web:{source[:32]}",
+                    "message_id": 0,
+                    "published_at": str(it.get("datetime") or "")[:32],
+                })
+            if entries:
+                with db_write_lock:
+                    saved_total[0] += _upsert_intel_entries(db_path, entries)
+            return kw, len(entries), ""
+        except Exception as exc:
+            return kw, 0, str(exc)[:100]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(6, int(max_workers)))) as pool:
+        for kw, cnt, err in pool.map(_query_one, kw_list):
+            if err:
+                errors[kw] = err
+
+    return {
+        "ok": True,
+        "mode": "pansou_web_115",
+        "keywords_swept": len(kw_list),
+        "harvested_count": saved_total[0],
+        "errors_count": len(errors),
         "stats": get_intel_stats(db_path),
     }
 
